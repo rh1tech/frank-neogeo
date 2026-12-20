@@ -26,6 +26,8 @@ fi
 # (a console variant in its own directory: a cached FRANK_USB_HOST must not carry over)
 CON=$(echo "$CONSOLE" | sed -n 's/.*=//p')
 B=build-$(echo "$BOARD" | tr A-Z a-z)${PIO:+-pio}${CON:+-$CON}
+# (no console asked: the board's own console and USB hosts, whatever a cache held)
+[ -z "$CONSOLE" ] && CONSOLE="-UFRANK_CONSOLE -UFRANK_USB_HOST"
 [ $CLEAN = 1 ] && rm -rf "$B"
 : "${PICO_SDK_PATH:=$HOME/pico/pico-sdk}"
 cmake -S . -B "$B" -G Ninja -DFRANK_BOARD="$BOARD" -DPICO_SDK_PATH="$PICO_SDK_PATH" $CONSOLE $PIO ${FRANK_SDK:+-DFRANK_SDK=$FRANK_SDK}
