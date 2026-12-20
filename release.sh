@@ -3,7 +3,6 @@
 # Output in release/:
 #   m2_frank-neogeo_A_BB.uf2      M2, HSTX HDMI, the console on the UART (the native USB the host)
 #   m2_frank-neogeo-pio_A_BB.uf2  M2, PIO HDMI (as on the boards whose HDMI HSTX cannot reach)
-#   z0_frank-neogeo_A_BB.uf2      Waveshare RP2350-PiZero, PIO HDMI, both USB ports hosts, no console
 #   m1 pc na nb ol dv             the native USB a host, the console on the UART
 #   fn fz af                      the native USB the console, PIO-USB the host
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -20,7 +19,7 @@ rel() {   # BOARD DIR NAME [build options]
 }
 rel M2 build-m2-uart frank-neogeo -uart
 rel M2 build-m2-pio-uart frank-neogeo-pio -uart -pio
-rel Z0 build-z0 frank-neogeo
+# (not Z0 yet; never TW: deprecated)
 # the native port a host, the console on the UART
 for b in M1 PC NA NB OL DV; do rel $b build-$(echo $b | tr A-Z a-z)-uart frank-neogeo -uart; done
 # the native port the console (a device), PIO-USB the host

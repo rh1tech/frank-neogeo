@@ -11,7 +11,7 @@ SD card. The boards (frank-sdk board files, 504 MHz):
 |---|---|---|---|---|---|
 | FRANK M2 (Murmulator 2.0) | `m2_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TDA1387 I2S DAC, PWM | native port | yes |
 | FRANK M2, PIO HDMI | `m2_frank-neogeo-pio_A_BB.uf2` | HDMI (PIO) | the same | native port | yes |
-| Waveshare RP2350-PiZero | `z0_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, a PCM5102A I2S module, or a PCM5122 HAT | both ports (native and PIO-USB) | yes (its console build, PIO-USB as the host) |
+| Waveshare RP2350-PiZero | not released yet (`./build.sh Z0`) | HDMI (PIO) | HDMI, a PCM5102A I2S module, or a PCM5122 HAT | both ports (native and PIO-USB) | yes (its console build, PIO-USB as the host) |
 | Murmulator 1 pinout, Pico 2 | `m1_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, TDA1387 I2S DAC, PWM | native port | built, not run |
 | Olimex PICO-PC, Pico 2 | `pc_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, PWM | native port | built, not run |
 | FRANK Nano | `fn_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI | PIO-USB | built, not run |
@@ -23,7 +23,7 @@ SD card. The boards (frank-sdk board files, 504 MHz):
 | Pimoroni Pico DV Demo Base, Pico Plus 2 | `dv_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, PCM5100A I2S DAC, PWM | native port | built, not run |
 
 On the PiZero both USB sockets are hosts, so it has no PS/2 (PIO-USB takes
-its PIO) and no console in the release image. The RAM that second host takes
+its PIO) and no console in its image. The RAM that second host takes
 comes from the bytes the menus lend the PIO HDMI driver while a game runs.
 
 The games that fit depend on the board's flash (its chip's own size, probed
@@ -136,12 +136,13 @@ resume, save state, load state, reset, settings, quit to the browser.
   to its default.
 
 The picture starts as plain DVI, which every monitor shows, and becomes HDMI
-(with its sound) when the sound is set to HDMI. The memory clocks take effect
+(with its sound) when the sound is set to HDMI. The FRANK Nano has no sound
+but HDMI's, so there the picture is HDMI from the start. The memory clocks take effect
 from the next start: the board starts at a safe 66 MHz and moves to them once
 the settings are read; a start that does not get through with them (a hang,
 or the PSRAM failing a test) comes back at 126 / 126. **Del held at power-on**
 gives plain DVI, the sound on the board's output and the clocks at 126 / 126,
-saved.
+saved (on the Nano: DVI and no sound for that start, HDMI again from the next).
 
 ## Building
 

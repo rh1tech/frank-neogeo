@@ -2,3 +2,7 @@ build*/
 release/
 .DS_Store
 __pycache__/
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.mcp.json
