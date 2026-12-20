@@ -302,7 +302,12 @@ static void screen(const char *l1, const char *l2);
 static uint32_t cart_ofs(void) { return (frank_flash_free_offset() + 0xffffu) & ~0xffffu; }   /* a 64 KB block's start */
 static uint32_t cart_room(void) {
     const uint32_t o = cart_ofs(), end = frank_flash_free_offset() + frank_flash_free_size();
-    return end > o + 0x10000u ? end - o - 0x10000u : 0;   /* the data after the header's block */
+    const uint32_t r = end > o + 0x10000u ? end - o - 0x10000u : 0;   /* the data after the header's block */
+#ifdef NEO_CART_ROOM_MAX   /* (a bench variant: a board with less flash, -DNEO_DEFS="NEO_CART_ROOM_MAX=0") */
+    return r < NEO_CART_ROOM_MAX ? r : NEO_CART_ROOM_MAX;
+#else
+    return r;
+#endif
 }
 static uint8_t *cart_data(void) { return (uint8_t *)(XIP_BASE + cart_ofs() + 0x10000u); }
 
@@ -453,6 +458,8 @@ typedef struct {
     size_t psram;         /* what goes into PSRAM (the .neo's first bytes; with pflash its header, S and M) */
     uint32_t cflash;      /* paged: the sprites' bytes in flash */
     bool pflash;          /* paged: the program in flash too */
+    bool noflash;         /* paged: nothing in flash (a board with little of it: M1, PC), all
+                           * but the sprites in PSRAM, the sprites all from the card */
 } plan_t;
 
 static bool game_plan(const char *path, size_t reserve, plan_t *pl) {
@@ -497,6 +504,11 @@ static bool game_plan(const char *path, size_t reserve, plan_t *pl) {
         pl->cflash = pl->sz[5] < left ? pl->sz[5] : left;
         return true;
     }
+    /* nothing in flash: the samples too in PSRAM, 2 MB at least left for the cache */
+    if (pl->c_at + 2048u * 1024u <= room) {
+        pl->mode = GAME_PAGED, pl->psram = pl->c_at, pl->noflash = true;
+        return true;
+    }
     return false;
 }
 
@@ -504,10 +516,21 @@ static int game_mode;
 static plan_t game_pl;
 static char game_path[96];
 
-/* the cache's tables: the arena's spare bytes first (the PIO build's), then the heap */
+/* the cache's tables: the arena's spare bytes first (the PIO build's), then
+ * the SRAM heap while it keeps CP_SRAM_KEEP for the rest of the run, then
+ * the PSRAM (slower: a board with little SRAM, a second USB host on HSTX) */
+#define CP_SRAM_KEEP 2048u
 static void *cp_sram(size_t n) {
     void *p = neo_arena_spare((uint32_t)n);
-    return p ? p : frank_sram_malloc(n);
+    if (p) return p;
+    p = frank_sram_malloc(n + CP_SRAM_KEEP);   /* (room for it and the margin) */
+    if (p) {
+        free(p);
+        p = frank_sram_malloc(n);
+    }
+    if (p) return p;
+    printf("run: a cache table of %u bytes in PSRAM (no SRAM left)\n", (unsigned)n);
+    return frank_psram_malloc(n);
 }
 
 static bool cp_setup(void) {
@@ -559,7 +582,9 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
     geo_neo_set_v(NULL, NULL);
     geo_lspc_set_cpack(NULL);
     geo_lspc_set_cpage(NULL);
-    if (pl.mode != GAME_PSRAM) {
+    if (pl.mode == GAME_PAGED && pl.noflash) {   /* the sprites all paged in, none in flash */
+        cp_flash = NULL;
+    } else if (pl.mode != GAME_PSRAM) {
         cart_header_t h = {CART_MAGIC, CART_LAYOUT, {0}, (uint32_t)pl.fi.fsize,
                            (uint32_t)pl.fi.fdate << 16 | pl.fi.ftime, pl.sz[5], 0, 0};
         snprintf(h.name, sizeof h.name, "%s", base_name(path));
@@ -631,7 +656,8 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
     game_pl = pl;
     snprintf(game_path, sizeof game_path, "%s", path);
     printf("run: %s: %lu KB in PSRAM (%s)\n", path, (unsigned long)(pl.psram / 1024),
-           pl.mode == GAME_PSRAM ? "all of it" : pl.mode == GAME_CFLASH ? "its sprites in flash" : "paged");
+           pl.mode == GAME_PSRAM ? "all of it" : pl.mode == GAME_CFLASH ? "its sprites in flash"
+           : pl.noflash ? "paged, nothing in flash" : "paged");
     return p;
 }
 

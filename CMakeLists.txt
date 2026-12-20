@@ -4,7 +4,7 @@
 # ./build.sh BOARD   (BOARD: M2 Z0; FRANK_SDK may point at another frank-sdk)
 cmake_minimum_required(VERSION 3.19)
 
-set(FRANK_BOARD "M2" CACHE STRING "Board: M2 Z0")
+set(FRANK_BOARD "M2" CACHE STRING "Board: M2 Z0 M1 PC FN FZ NA NB OL AF DV")
 if(NOT FRANK_SDK)
     set(FRANK_SDK ${CMAKE_CURRENT_LIST_DIR}/frank-sdk)
 endif()
