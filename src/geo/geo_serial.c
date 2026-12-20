@@ -132,6 +132,14 @@ uint32_t geo_serial_peek32(uint8_t *mem) {
     return ret;
 }
 
+// frank-neogeo: where the next push or pop goes, and back there
+size_t geo_serial_tell(void) {
+    return pos;
+}
+void geo_serial_seek(size_t p) {
+    pos = p;
+}
+
 // Return the size of the serialized data
 size_t geo_serial_size(void) {
     return pos + 1;

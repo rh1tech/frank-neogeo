@@ -44,5 +44,7 @@ uint32_t geo_serial_pop32(uint8_t*);
 uint64_t geo_serial_pop64(uint8_t*);
 uint32_t geo_serial_peek32(uint8_t*);
 size_t geo_serial_size(void);
+size_t geo_serial_tell(void);   /* frank-neogeo */
+void geo_serial_seek(size_t);
 
 #endif

@@ -237,6 +237,7 @@ int geo_state_save(const char*);
 const void* geo_state_save_raw(void);
 
 size_t geo_state_size(void);
+void geo_set_state_buffer(void*);   // frank-neogeo
 
 const void* geo_mem_ptr(unsigned, size_t*);
 

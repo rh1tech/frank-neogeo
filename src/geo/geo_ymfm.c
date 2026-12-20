@@ -39,6 +39,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "geo_serial.h"
 #include "geo_ymfm.h"
 #include "geo_z80.h"
+#include "geo_serial.h"
 
 #ifdef GEO_YM_SPLIT
 #define SIZE_YMBUF 2 // frank-neogeo: no samples made here (neo_ym1.c's)
@@ -230,6 +231,11 @@ void geo_ymfm_adpcm_wrap(int w) {
 }
 
 // States
+/* frank-neogeo: where the chip's own state began in the last state loaded,
+   for the copy of it that makes the sound (neo_ym1_state_load) */
+size_t geo_ymfm_state_at;
+unsigned geo_ymfm_state_ver;
+
 void geo_ymfm_state_load(uint8_t *st, unsigned ver) {
     busytimer = geo_serial_pop32(st);
     if (ver == 0x00) {
@@ -238,6 +244,7 @@ void geo_ymfm_state_load(uint8_t *st, unsigned ver) {
     }
     timer[0] = geo_serial_pop32(st);
     timer[1] = geo_serial_pop32(st);
+    geo_ymfm_state_at = geo_serial_tell(), geo_ymfm_state_ver = ver; // frank-neogeo: (neo_ym1.c)
     opn_state_load(st);
     adpcm_state_load(st);
     ssg_state_load(st);

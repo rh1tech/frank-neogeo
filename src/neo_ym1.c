@@ -21,6 +21,8 @@
 #endif
 #include "geo.h"
 #include "geo_ymfm.h"
+#include "geo_serial.h"
+#include "ymfm/ymfm_ssg.h"
 #include "ymfm/ymfm.h"
 #include "ymfm/ymfm_adpcm.h"
 #include "ymfm/ymfm_fm.h"
@@ -34,6 +36,7 @@ void neo_ym1_render(const uint32_t *log, unsigned n, unsigned nsamples, int16_t 
 void neo_ym1_apply(uint32_t e);
 void neo_ym1_sample(int16_t *lr);
 void neo_ym1_voices(unsigned fm, bool ssg, bool adpcm_a, bool adpcm_b);
+void neo_ym1_state_load(uint8_t *st);
 
 #ifdef PICO_ON_DEVICE
 #define YM1_HOT __attribute__((section(".time_critical.ym1")))   /* core 1's: SRAM */
@@ -102,6 +105,19 @@ void neo_ym1_init(void) {
 }
 
 void neo_ym1_set_wrap(int w) { adpcm_a_set_accum_wrap(w); }
+
+/* a loaded state's chip into this one too (st: the state, from where
+ * geo_ymfm_state_load found the chip's part) */
+extern size_t geo_ymfm_state_at;
+extern unsigned geo_ymfm_state_ver;
+void neo_ym1_state_load(uint8_t *st) {
+    geo_serial_seek(geo_ymfm_state_at);
+    opn_state_load(st);
+    adpcm_state_load(st);
+    ssg_state_load(st);
+    if (geo_ymfm_state_ver >= 0x03)
+        ym2610_resampler_state_load(st);
+}
 
 static inline int16_t mix(int32_t a, int32_t b) {
     const int32_t s = a + b;

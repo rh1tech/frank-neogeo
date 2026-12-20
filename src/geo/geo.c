@@ -548,7 +548,9 @@ void geo_init(void) {
         state = (uint8_t*)calloc(1, SIZE_STATE_DISC);
     }
     else {
+#ifndef GEO_ARENA   // frank-neogeo: the board lends it only while a state is saved or loaded
         state = (uint8_t*)calloc(1, SIZE_STATE_CART);
+#endif
     }
 }
 
@@ -676,6 +678,11 @@ int geo_state_save(const char *filename) {
     geo_vfs_close(file);
 
     return 1; // Success!
+}
+
+// frank-neogeo: the state's buffer (SIZE_STATE_CART bytes) lent from outside
+void geo_set_state_buffer(void *buf) {
+    state = (uint8_t*)buf;
 }
 
 // Return the size of the state
@@ -938,6 +945,8 @@ GEO_HOT static void z80_catch_up(uint32_t to) {
 /* the Z80 to where the 68000 is (before it writes the latch, reads the reply
  * or switches the Z80's ROM) */
 GEO_HOT void geo_sync_z80(void) {
+    if (!in_slice)   /* (a state's load writes the registers: nothing has run) */
+        return;
 #ifdef GEO_Z80EVT
     fprintf(stderr, "sync to %u m %u z %u pc %06x\n", slice_mcycs + slice_cycs() * DIV_M68K, mcycs, zcycs, m68k_get_reg(NULL, M68K_REG_PPC));
 #endif

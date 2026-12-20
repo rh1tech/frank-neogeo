@@ -31,6 +31,7 @@
 #include "geo_mixer.h"
 #include "geo_neo.h"
 #include "geo_rtc.h"
+#include "geo_serial.h"
 #include "geo_ymfm.h"
 #include "neo_input.h"
 #include "app/settings.h"
@@ -141,6 +142,7 @@ void neo_ym1_init(void);
 void neo_ym1_apply(uint32_t e);
 void neo_ym1_sample(int16_t *lr);
 void neo_ym1_voices(unsigned fm, bool ssg, bool adpcm_a, bool adpcm_b);
+void neo_ym1_state_load(uint8_t *st);
 
 #define YQ_LOG 2048u   /* log entries queued (a ring) */
 #define YQ_FRAMES 4u
@@ -765,6 +767,10 @@ static void run_frame(void) {
 
 /* ---- the menus (src/ui, after frank-genesis) ---- */
 
+/* the in-game menu's memory (menu_lend): its two screens, its small things */
+#define MENU_SCREENS (2u * 640u * 480u)
+#define MENU_SMALL (INGAME_SLOTS * THUMB_W * THUMB_H + THUMB_W * THUMB_H + 16u * 1024u)
+
 /* the sound output and volume of the settings */
 static void apply_audio_out(void) {
     static const int outs[AOUT_COUNT] = {FRANK_AUDIO_AUTO, FRANK_AUDIO_HDMI, FRANK_AUDIO_I2S, FRANK_AUDIO_PWM,
@@ -881,8 +887,107 @@ static void take_shot(void) {
         }
 }
 
-static bool no_slot(int slot, uint8_t *thumb) { (void)slot, (void)thumb; return false; }
-static bool no_save(int slot) { (void)slot; return false; }
+/* ---- save states: /neogeo/saves/<game>.s<N>: "NGS1", the slot's picture
+ * (THUMB_W x THUMB_H of the 64 shot colours), the state's size and the
+ * state (Geolith's). Made and taken with the game back in the arena for the
+ * moment (the screen showing it), the state's buffer the menu's screens ---- */
+
+#define SAVE_MAGIC 0x3153474Eu   /* "NGS1" */
+static uint8_t *menu_arena_dst;   /* where the game's arena is put aside (menu_lend) */
+
+static void slot_path(int slot, char *p, size_t n) {
+    char base[96];
+    snprintf(base, sizeof base, "%s", game_name);
+    char *dot = strrchr(base, '.');
+    if (dot) *dot = 0;
+    snprintf(p, n, "/neogeo/saves/%s.s%d", base, slot + 1);
+}
+
+static bool slot_thumb(int slot, uint8_t *thumb) {
+    char p[160];
+    slot_path(slot, p, sizeof p);
+    FIL f;
+    UINT br = 0;
+    uint32_t magic = 0;
+    if (f_open(&f, p, FA_READ) != FR_OK) return false;
+    const bool ok = f_read(&f, &magic, 4, &br) == FR_OK && br == 4 && magic == SAVE_MAGIC &&
+                    f_read(&f, thumb, THUMB_W * THUMB_H, &br) == FR_OK && br == THUMB_W * THUMB_H;
+    f_close(&f);
+    return ok;
+}
+
+/* the game in the arena for a moment, shown; back aside after */
+static void game_borrow(void) {
+    neo_video_set_ui(false);
+    neo_arena_game_in();
+}
+static void game_return(void) {
+    neo_arena_game_out(menu_arena_dst);
+    geo_set_state_buffer(NULL);
+    neo_video_set_ui(true);
+    ingame_refresh();
+}
+
+static bool save_slot(int slot) {
+    static uint8_t *thumb;
+    if (!thumb) thumb = ui_hal_alloc(THUMB_W * THUMB_H);
+    if (!thumb) return false;
+    ingame_make_thumb(shot_px, thumb);
+    f_mkdir("/neogeo/saves");
+    char p[160];
+    slot_path(slot, p, sizeof p);
+    game_borrow();
+    geo_set_state_buffer(ui_bg);   /* the menu's screens: free while the game is shown */
+    const uint8_t *st = geo_state_save_raw();
+    const uint32_t size = (uint32_t)geo_serial_size();
+    FIL f;
+    UINT bw = 0;
+    const uint32_t magic = SAVE_MAGIC;
+    bool ok = size <= MENU_SCREENS && f_open(&f, p, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    if (ok) {
+        ok = f_write(&f, &magic, 4, &bw) == FR_OK && f_write(&f, thumb, THUMB_W * THUMB_H, &bw) == FR_OK &&
+             f_write(&f, &size, 4, &bw) == FR_OK && f_write(&f, st, size, &bw) == FR_OK && bw == size;
+        ok = f_close(&f) == FR_OK && ok;
+    }
+    printf("save: %s, %lu bytes: %s\n", p, (unsigned long)size, ok ? "ok" : "FAILED");
+    game_return();
+    return ok;
+}
+
+/* core 1's sound chip paused (its queue run out), so it can be given a state */
+static void ym1_pause(void) {
+    ym1_on = false;
+    const uint32_t t0 = time_us_32();
+    while (yq_frame_head != yq_frame_tail && time_us_32() - t0 < 500000) tight_loop_contents();
+}
+static void ym1_resume(void) {
+    y1_s = y1_k = 0, y1_pushing = false;
+    __dmb();
+    ym1_on = true;
+}
+
+static bool load_slot(int slot) {
+    char p[160];
+    slot_path(slot, p, sizeof p);
+    FIL f;
+    UINT br = 0;
+    uint32_t magic = 0, size = 0;
+    if (f_open(&f, p, FA_READ) != FR_OK) return false;
+    bool ok = f_read(&f, &magic, 4, &br) == FR_OK && magic == SAVE_MAGIC &&
+              f_lseek(&f, 4 + THUMB_W * THUMB_H) == FR_OK && f_read(&f, &size, 4, &br) == FR_OK &&
+              size <= MENU_SCREENS && size > 16;
+    if (ok) ok = f_read(&f, ui_bg, size, &br) == FR_OK && br == size;   /* (before the game takes the screen) */
+    f_close(&f);
+    if (!ok) return false;
+    game_borrow();
+    ym1_pause();
+    ok = geo_state_load_raw(ui_bg) != 0;
+    if (ok) neo_ym1_state_load(ui_bg);   /* the chip that makes the sound: the same state */
+    ym1_resume();
+    printf("load: %s, %lu bytes: %s\n", p, (unsigned long)size, ok ? "ok" : "FAILED");
+    game_return();
+    return ok;
+}
 
 /* the in-game menu's memory, lent only while it is shown: its two screens,
  * its small things (the save slots' pictures) and the game's arena put
@@ -890,8 +995,6 @@ static bool no_save(int slot) { (void)slot; return false; }
  * from the card again after it), else from free PSRAM (the arena to the
  * card when there is not room for it too). The same place each time: the
  * menus keep pointers into it. */
-#define MENU_SCREENS (2u * 640u * 480u)
-#define MENU_SMALL (INGAME_SLOTS * THUMB_W * THUMB_H + 16u * 1024u)
 extern uint8_t *ui_pool;
 extern size_t ui_pool_size, ui_pool_used;
 
@@ -928,6 +1031,7 @@ static void ingame(void) {
         printf("menu: no memory for it\n");
         return;
     }
+    menu_arena_dst = arena_dst;
     if (!neo_arena_game_out(arena_dst)) {
         printf("menu: the game could not be put aside\n");
         ui_pool = NULL;
@@ -936,7 +1040,7 @@ static void ingame(void) {
     ui_init();
     neo_video_set_ui(true);
     ingame_ctx_t ic = {.shot = shot_px, .rgb = (const uint8_t (*)[3])shot_rgb, .title = game_name,
-                       .slot_thumb = no_slot, .save = no_save, .load = no_save};
+                       .slot_thumb = slot_thumb, .save = save_slot, .load = load_slot};
     for (;;) {
         const ig_result_t r = ingame_menu(&ic);
         if (r == IG_SETTINGS) {

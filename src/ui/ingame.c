@@ -47,6 +47,16 @@ static void draw_backdrop(void) {
     gfx_target(NULL);
 }
 
+static void palette(void);
+
+/* the menu's backdrop and palette again (after the screen was lent to the
+ * game for a moment), shown at full brightness */
+void ingame_refresh(void) {
+    palette();
+    draw_backdrop();
+    ui_show(256);
+}
+
 static void palette(void) {
     theme_load_palette();
     for (int i = 0; i < 64; i++)

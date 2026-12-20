@@ -87,6 +87,7 @@ static const uint8_t *host_page(uint32_t page, uint32_t job) {
 #ifdef GEO_DCSTAT
 unsigned long geo_dc_n, geo_dc_miss; unsigned short geo_dc_trace[1u << 22]; unsigned geo_dc_tn;
 #endif
+uint8_t *nc_saved;
 static FILE *wav;   /* NC_WAV: the sound, raw stereo 16-bit at the chip's rate */
 #ifdef GEO_YM_SPLIT
 #include "geo_ymfm.h"
@@ -192,6 +193,18 @@ int main(int argc, char **argv) {
 #ifdef GEO_TRACE2
         { extern int geo_trace2_on; geo_trace2_on = getenv("NC_T2") && f == atoi(getenv("NC_T2")); }
 #endif
+        if (getenv("NC_SAVE") && f == atoi(getenv("NC_SAVE"))) {   /* a state saved here ... */
+            static uint8_t *saved; const uint8_t *st = geo_state_save_raw(); size_t n = geo_state_size();
+            saved = malloc(n); memcpy(saved, st, n); setenv("NC_SAVED_PTR", "1", 1);
+            extern uint8_t *nc_saved; nc_saved = saved;
+        }
+        if (getenv("NC_LOAD") && f == atoi(getenv("NC_LOAD"))) {   /* ... and loaded back here */
+            extern uint8_t *nc_saved;
+            geo_state_load_raw(nc_saved);
+#ifdef GEO_YM_SPLIT
+            { void neo_ym1_state_load(uint8_t *st); neo_ym1_state_load(nc_saved); }
+#endif
+        }
         geo_exec();
         if (getenv("NC_RAMCRC")) {   /* each frame's work RAM, Z80 RAM, VRAM sums (finding where two builds part) */
             extern const void *geo_m68k_ram_ptr(void), *geo_z80_ram_ptr(void), *geo_lspc_vram_ptr(void);

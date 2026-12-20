@@ -33,3 +33,5 @@ ig_result_t ingame_menu(const ingame_ctx_t *c);
 
 /* shot halved: a slot's picture */
 void ingame_make_thumb(const uint8_t *shot, uint8_t *thumb);
+/* the backdrop and palette made again (the screen lent to the game meanwhile) */
+void ingame_refresh(void);
