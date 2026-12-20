@@ -43,6 +43,9 @@ uint32_t neo_video_skipped(void);
 /* the menus' screen (neo_arena: 640x480 colour numbers, the palette below)
  * or the game, from the next vertical blank (black meanwhile) */
 void neo_video_set_ui(bool on);
+/* after neo_video_set_ui(false), once the game's arena is back in place
+ * (neo_arena_game_in): the PIO build's picture tables live there */
+void neo_video_game_ready(void);
 bool neo_video_ui(void);
 void neo_video_set_ui_palette(const uint8_t (*rgb)[3]);
 void neo_video_wait_vblank(void);

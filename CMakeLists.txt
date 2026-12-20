@@ -25,6 +25,16 @@ add_compile_definitions(FRANK_HDMI_AUDIO_RING=2048)
 # no PS/2 mouse: on M2 its pins, GPIO 0/1, are the UART console's
 add_compile_definitions(FRANK_INPUT_NO_MOUSE=1)
 
+# PIO HDMI (./build.sh M2 -pio): frank-sdk's hdmi_pio, as frank-genesis's
+# PIO build. It shows 320x240 rows of colour numbers on one palette a frame
+# (neo_video.c makes them of the game's rows) and the menus' 640x480.
+if(FRANK_HDMI_BACKEND STREQUAL "pio")
+    add_compile_definitions(NEO_VIDEO_PIO=1)
+    set(NEO_FW_NAME frank-neogeo-pio)
+else()
+    set(NEO_FW_NAME frank-neogeo)
+endif()
+
 add_subdirectory(${FRANK_SDK_DIR} frank-sdk)
 
 file(READ ${CMAKE_CURRENT_LIST_DIR}/version.txt FW_VERSION)
@@ -96,7 +106,7 @@ if(NEO_CORE STREQUAL "geo")
         target_compile_definitions(frank_neogeo PRIVATE ${NEO_DEFS})
     endif()
     target_link_libraries(frank_neogeo frank_video frank_audio frank_storage frank_input frank_flash)
-    frank_firmware(frank_neogeo NAME frank-neogeo)
+    frank_firmware(frank_neogeo NAME ${NEO_FW_NAME})
     frank_linker_script(frank_neogeo STACK_KB 16)
     return()
 endif()

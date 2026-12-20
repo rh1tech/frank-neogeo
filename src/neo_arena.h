@@ -6,11 +6,19 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
-#include <stdbool.h>
-#include <stdint.h>
 
 #define NEO_UI_W 640
 #define NEO_UI_H 480
+/* PIO HDMI (NEO_VIDEO_PIO): the picture's colour tables (neo_video.c), and
+ * behind the menus' screen the 640x480 mode's line symbols (hdmi_pio's
+ * hires_full_t, lent: frank_video_hires_memory) */
+#define NEO_PIO_BYTES 8960
+#define NEO_UI_HIRES_BYTES 27200
+
+#ifndef __ASSEMBLER__
+#include <stdbool.h>
+#include <stdint.h>
+
 extern uint8_t neo_arena[], neo_arena_end[];
 #define NEO_ARENA_BYTES ((uint32_t)(neo_arena_end - neo_arena))
 
@@ -18,3 +26,4 @@ extern uint8_t neo_arena[], neo_arena_end[];
  * NULL, to the card, and back, around a menu; false: it could not */
 bool neo_arena_game_out(uint8_t *dst);
 void neo_arena_game_in(void);
+#endif

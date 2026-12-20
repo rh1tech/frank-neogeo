@@ -920,6 +920,7 @@ static bool slot_thumb(int slot, uint8_t *thumb) {
 static void game_borrow(void) {
     neo_video_set_ui(false);
     neo_arena_game_in();
+    neo_video_game_ready();
 }
 static void game_return(void) {
     neo_arena_game_out(menu_arena_dst);
@@ -1050,6 +1051,7 @@ static void ingame(void) {
         if (r == IG_QUIT) restart_into(NULL);
         neo_video_set_ui(false);
         neo_arena_game_in();
+        neo_video_game_ready();
         ui_pool = NULL;
         if (r == IG_RESET) geo_reset(1);
         break;
