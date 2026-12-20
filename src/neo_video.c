@@ -478,16 +478,20 @@ void neo_video_init(void) {
 
 static void (*core1_idle)(void);
 
-#if NEO_VIDEO_PIO
+/* core 1 parked in SRAM while core 0 writes the flash (neo_video_core1_park):
+ * its line IRQ goes on (all of it in SRAM, on HSTX as on PIO: checked by
+ * the call graph of dma_irq_handler and hdmi_pio's), so the picture does */
 static volatile bool park_req, park_ack;
 
-static void __not_in_flash_func(pio_idle)(void) {
+static void __not_in_flash_func(idle_step)(void) {
     if (park_req) {   /* (nothing of flash or PSRAM here: only the line IRQ runs, from SRAM) */
         park_ack = true;
         while (park_req) tight_loop_contents();
         park_ack = false;
     }
+#if NEO_VIDEO_PIO
     scan_step();
+#endif
     core1_idle();
 }
 
@@ -507,21 +511,11 @@ bool neo_video_core1_park(bool on) {
         }
     return true;
 }
-#else
-bool neo_video_core1_park(bool on) {
-    (void)on;
-    return false;
-}
-#endif
 
 static void core1_main(void) {
     frank_flash_core1_init();  /* parked while core 0 writes a game into flash (neo_game.c) */
     frank_prof_core1_init();   /* ~C prof1~ */
-#if NEO_VIDEO_PIO
-    frank_video_run(pio_idle);
-#else
-    frank_video_run(core1_idle);
-#endif
+    frank_video_run(idle_step);
 }
 
 void neo_video_start(void (*idle)(void)) {

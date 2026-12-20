@@ -87,4 +87,8 @@ void geo_m68k_state_save(uint8_t*);
 const void* geo_m68k_ram_ptr(void);
 const void* geo_m68k_dynfix_ptr(void);
 
+/* frank-neogeo: the program's first 64 KB from a writable copy (the program
+   in flash: KOF '98's protection writes into them); NULL: the program's own */
+void geo_m68k_set_p_lo(uint8_t *p);
+
 #endif

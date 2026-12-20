@@ -10,11 +10,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <stdio.h>
+#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "geo.h"
+#include "geo_m68k.h"
 #include "geo_lspc.h"
 #include "geo_mixer.h"
 #include "geo_neo.h"
@@ -94,12 +96,21 @@ static FILE *wav;   /* NC_WAV: the sound, raw stereo 16-bit at the chip's rate *
 void neo_ym1_init(void);
 void neo_ym1_render(const uint32_t *log, unsigned n, unsigned nsamples, int16_t *out);
 static int16_t ybuf[4096];
+#include "../src/neo_vpage.h"
+/* NC_VPAGED=FLASH_KB,SLOTS: the samples past FLASH_KB paged in, as the
+   board's biggest games have them (src/neo_vpage.c): the card is the game */
+static const uint8_t *vp_v;
+static bool vp_read_host(uint32_t at, void *dst, uint32_t n) { memcpy(dst, vp_v + at, n); return true; }
+static void *vp_alloc(uint32_t n) { return malloc(n); }
+static unsigned vp_frames;
 static void on_audio(size_t n) {
     (void)n;
     unsigned ln, ns;   /* the frame's log, made into sound by the second chip (core 1's on the board) */
     const uint32_t *log = geo_ymfm_take_log(&ln, &ns);
+    neo_vpage_frame(log, ln);   /* (core 0's, before core 1 has the log) */
     neo_ym1_render(log, ln, ns, ybuf);
     if (wav) fwrite(ybuf, 4, ns, wav);
+    if (getenv("NC_VPAGED") && ++vp_frames % 600 == 0) neo_vpage_stat();
 }
 #else
 static void on_audio(size_t n) {   /* n: int16 values (Geolith's raw mixer counts both channels) */
@@ -165,10 +176,16 @@ int main(int argc, char **argv) {
     }
     if (getenv("NC_PFLASH")) {   /* the board's paged layout: P elsewhere, swapped already */
         uint8_t *g = game; uint32_t psz; memcpy(&psz, g + 4, 4);
-        uint8_t *pp = malloc(psz); memcpy(pp, g + 4096, psz);
+        /* read-only, as the flash is: a write into it faults here */
+        uint8_t *pp = mmap(NULL, psz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        memcpy(pp, g + 4096, psz);
         for (uint32_t j = 0; j + 1 < psz; j += 2) { const uint8_t t = pp[j]; pp[j] = pp[j + 1]; pp[j + 1] = t; }
         memmove(g + 4096, g + 4096 + psz, gn - 4096 - psz); gn -= psz;
         geo_neo_set_p(pp);
+        /* its first 64 KB from a writable copy (KOF '98's protection), as the board's */
+        uint8_t *lo = malloc(0x10000); memcpy(lo, pp, 0x10000);
+        geo_m68k_set_p_lo(lo);
+        mprotect(pp, psz, PROT_READ);
     }
     if (!geo_bios_load_mem(bios, bn) || !geo_neo_load(game, gn)) return fprintf(stderr, "load failed\n"), 1;
     geo_input_set_callback(0, in_js);
@@ -180,6 +197,15 @@ int main(int argc, char **argv) {
     geo_reset(1);
 #ifdef GEO_YM_SPLIT
     neo_ym1_init();
+    if (getenv("NC_VPAGED")) {
+        unsigned fkb = 0, slots = 0;
+        sscanf(getenv("NC_VPAGED"), "%u,%u", &fkb, &slots);
+        const uint8_t *g = game; uint32_t sz[6]; memcpy(sz, g + 4, sizeof sz);
+        vp_v = g + 4096 + (getenv("NC_PFLASH") ? 0 : sz[0]) + sz[1] + sz[2];
+        if (!neo_vpage_setup(sz[3] + sz[4], fkb * 1024u, sz[4] ? sz[3] : 0, malloc((size_t)slots << NEO_VPAGE_SHIFT),
+                             slots, vp_alloc, vp_read_host))
+            return fprintf(stderr, "NC_VPAGED: no paging\n"), 1;
+    }
 #endif
     const int frames = atoi(argv[4]), step = atoi(argv[5]);
     struct timespec t0, t1;

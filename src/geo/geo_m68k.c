@@ -174,13 +174,22 @@ static inline void swapb16_range(void *ptr, size_t len) {
         x[i] = (x[i] << 8) | (x[i] >> 8);
 }
 
+/* frank-neogeo: the program's first 64 KB from a copy of their own (the
+   board: the program in flash, and KOF '98's protection writes 0x100-0x103);
+   NULL: from the program itself */
+static uint8_t *p_lo;
+void geo_m68k_set_p_lo(uint8_t *p) {
+    p_lo = p;
+}
+#define PLO(addr) ((addr) < 0x10000 && p_lo ? p_lo : romdata->p)
+
 // Default Fixed Bank Routines
 GEO_HOT static uint8_t geo_m68k_read_fixed_8_default(uint32_t addr) {
-    return read08(romdata->p, addr);
+    return read08(PLO(addr), addr);
 }
 
 GEO_HOT static uint16_t geo_m68k_read_fixed_16_default(uint32_t addr) {
-    return read16(romdata->p, addr);
+    return read16(PLO(addr), addr);
 }
 
 // The King of Fighters 2003 (bootleg 1), The King of Fighters 2004 Ultra Plus
@@ -522,18 +531,19 @@ static void geo_m68k_write_banksw_16_pvc(uint32_t addr, uint16_t data) {
 static void geo_m68k_write_banksw_16_kof98(uint32_t addr, uint16_t data) {
     if (addr == 0x20aaaa) {
         cartreg[0] = data;
+        uint8_t *p = PLO(0x100);   // frank-neogeo: the copy, the program being in flash
 
         if (cartreg[0] == 0x0090) { // Apply the protection overlay
-            romdata->p[0x100] = 0x00;
-            romdata->p[0x101] = 0xc2;
-            romdata->p[0x102] = 0x00;
-            romdata->p[0x103] = 0xfd;
+            p[0x100] = 0x00;
+            p[0x101] = 0xc2;
+            p[0x102] = 0x00;
+            p[0x103] = 0xfd;
         }
         else if (cartreg[0] == 0x00f0) { // Use the original ROM data (NEO-)
-            romdata->p[0x100] = 0x4e;
-            romdata->p[0x101] = 0x45;
-            romdata->p[0x102] = 0x4f;
-            romdata->p[0x103] = 0x2d;
+            p[0x100] = 0x4e;
+            p[0x101] = 0x45;
+            p[0x102] = 0x4f;
+            p[0x103] = 0x2d;
         }
     }
     else if (addr == 0x205554) { // Unknown protection or debug related write?
@@ -1325,7 +1335,7 @@ void geo_m68k_fastmap(void) {
             geo_m68k_read_fixed_8 == &geo_m68k_read_fixed_8_default;
         for (unsigned b = 0; b < 0x10; ++b)
             if (dflt && ((uint32_t)b << 16) + 0x10000 <= romdata->psz)
-                fast_set(b, romdata->p + (b << 16), NULL);
+                fast_set(b, b == 0 && p_lo ? p_lo : romdata->p + (b << 16), NULL);
 #ifdef GEO_FAST68K
         m68k_fast[0].rd = NULL;   /* the vectors: the handlers (BIOS or cartridge) */
 #endif

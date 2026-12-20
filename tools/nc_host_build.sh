@@ -25,6 +25,7 @@ for f in $SRC; do o=$O/$(echo $f | tr / _).o; cc $CF -c $f -o $o; OBJ="$OBJ $o";
 if echo "$*" | grep -q GEO_YM_SPLIT; then
   for f in $G/ymfm/ymfm_opn.c $G/ymfm/ymfm_adpcm.c $G/ymfm/ymfm_ssg.c src/neo_ym1.c; do
     o=$O/c1_$(basename $f .c).o; cc $CF -include $G/ymfm/ymfm_core1_rename.h -c $f -o $o; OBJ="$OBJ $o"; done
+  cc $CF -Isrc -c src/neo_vpage.c -o $O/neo_vpage.o; OBJ="$OBJ $O/neo_vpage.o"   # the samples paged (NC_VPAGED)
 fi
 cc $OBJ -lm -o build-host/nc_host
 echo build-host/nc_host

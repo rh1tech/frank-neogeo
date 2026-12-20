@@ -36,6 +36,8 @@
 #include "neo_input.h"
 #include "app/settings.h"
 #include "app/speed.h"
+#include "geo_m68k.h"
+#include "neo_vpage.h"
 #include "neo_arena.h"
 #include "ui/browser.h"
 #include "ui/ingame.h"
@@ -162,6 +164,7 @@ static void __not_in_flash_func(on_audio)(size_t vals) {
     (void)vals;
     unsigned ln, ns;
     const uint32_t *log = geo_ymfm_take_log(&ln, &ns);
+    neo_vpage_frame(log, ln);   /* the samples this frame starts, paged in before core 1 plays them */
     if (!ym1_on || ns > 1024) return;
     /* core 1 a frame behind at most: wait for it (never long: 100 ms, then a frame lost) */
     const uint32_t t0 = time_us_32();
@@ -287,6 +290,7 @@ static void *load_file(const char *path, size_t *size) {
 #define CART_MAGIC 0x46434e47u   /* "GNCF" */
 #define CART_LAYOUT 3u
 #define PSRAM_SPARE (256u * 1024u)   /* kept free for the rest of the firmware */
+#define VP_CACHE (1536u * 1024u)     /* the paged samples' cache (neo_vpage.c: 1.5 MB held KOF '98's) */
 #define CPAGE 0x4000u                /* the sprites' page (paged games) */
 
 typedef struct {
@@ -350,8 +354,8 @@ static bool cart_write(FIL *f, int n, const uint32_t *at, const uint32_t *len, c
     for (int i = 0; i < n; i++) total += (len[i] + PG - 1) & ~(PG - 1);
     printf("flash: %s, %lu KB at 0x%08lx\n", name, (unsigned long)(total / 1024),
            (unsigned long)(XIP_BASE + base + BLK));
-    /* the PIO build: core 1 parked in SRAM, so its line IRQ keeps the
-     * picture (locked out, it has none); the screen's palette staged first */
+    /* core 1 parked in SRAM, so its line IRQ keeps the picture (locked out,
+     * it has none: HSTX and PIO alike); the PIO screen's palette staged first */
     cart_progress(name, 0, total, true);
     for (int k = 0; k < 4; k++) neo_video_wait_vblank();
     const frank_flash_mode_t mode = neo_video_core1_park(true) ? FRANK_FLASH_CORE1_IDLE : FRANK_FLASH_CORE1_LOCKOUT;
@@ -458,6 +462,9 @@ typedef struct {
     size_t psram;         /* what goes into PSRAM (the .neo's first bytes; with pflash its header, S and M) */
     uint32_t cflash;      /* paged: the sprites' bytes in flash */
     bool pflash;          /* paged: the program in flash too */
+    uint32_t vflash;      /* paged: the samples' bytes in flash, if not all of them (the rest
+                           * paged in from the card: neo_vpage.c) */
+    uint32_t ngh;
     bool noflash;         /* paged: nothing in flash (a board with little of it: M1, PC), all
                            * but the sprites in PSRAM, the sprites all from the card */
 } plan_t;
@@ -492,16 +499,26 @@ static bool game_plan(const char *path, size_t reserve, plan_t *pl) {
         pl->cflash = pl->sz[5] < left ? pl->sz[5] : left;
         return true;
     }
-    /* the program too into flash: not for the games that write into it
-     * (KOF 98's protection, Super Bubble Pop's patch) */
+    /* the program too into flash: not for a game that writes into it
+     * (Super Bubble Pop's patch); KOF '98's protection writes into its first
+     * 64 KB, which get a copy of their own (geo_m68k_set_p_lo) */
     uint32_t ngh;
     memcpy(&ngh, h + 40, 4);
+    pl->ngh = ngh;
     const uint32_t ppad = (pl->sz[0] + 4095u) & ~4095u;
     const size_t small = 4096u + pl->sz[1] + pl->sz[2];
-    if (ngh != 0x242 && ngh != 0xfedc && ppad + vpad <= cart_room() && small + 2048u * 1024u <= room) {
+    if (ngh != 0xfedc && ppad + vpad <= cart_room() && small + 2048u * 1024u <= room) {
         pl->mode = GAME_PAGED, pl->psram = small, pl->pflash = true;
         const uint32_t left = (cart_room() - ppad - vpad) & ~(CPAGE - 1);
         pl->cflash = pl->sz[5] < left ? pl->sz[5] : left;
+        return true;
+    }
+    /* the samples too big for the flash (KOF '98's 16 MB): the program and as
+     * many samples as fit in flash, the rest paged in (VP_CACHE of PSRAM),
+     * the sprites all paged in */
+    if (ngh != 0xfedc && ppad + 0x100000u <= cart_room() && small + VP_CACHE + 2048u * 1024u <= room) {
+        pl->mode = GAME_PAGED, pl->psram = small, pl->pflash = true;
+        pl->vflash = (cart_room() - ppad) & ~0xffffu;
         return true;
     }
     /* nothing in flash: the samples too in PSRAM, 2 MB at least left for the cache */
@@ -533,9 +550,22 @@ static void *cp_sram(size_t n) {
     return frank_psram_malloc(n);
 }
 
+static uint32_t cp_v_at;   /* the samples' start in the .neo (neo_vpage.c's reads) */
+static bool vp_read_card(uint32_t at, void *dst, uint32_t n) {
+    UINT br = 0;
+    return f_lseek(&cp_file, cp_v_at + at) == FR_OK && f_read(&cp_file, dst, n, &br) == FR_OK && br == n;
+}
+static void *vp_sram(uint32_t n) { return cp_sram(n); }
+
 static bool cp_setup(void) {
     const plan_t pl = game_pl;
     const char *path = game_path;
+    /* the paged samples' cache first: the sprites' takes the PSRAM left */
+    uint8_t *vcache = pl.vflash ? frank_psram_malloc(VP_CACHE) : NULL;
+    if (pl.vflash && !vcache) {
+        printf("run: %s: no room for its samples' cache\n", path);
+        return false;
+    }
     {
         /* the cache: the PSRAM left, its tables in SRAM */
         const uint32_t pages = (pl.sz[5] + CPAGE - 1) / CPAGE, fpages = pl.cflash / CPAGE;
@@ -563,6 +593,16 @@ static bool cp_setup(void) {
                (unsigned long)(pl.cflash / 1024), cp_slots * (CPAGE / 1024),
                (unsigned long)((pl.sz[5] - pl.cflash) / 1024));
     }
+    if (pl.vflash) {   /* the samples past the flash's: paged in too */
+        cp_v_at = pl.v_at;
+        if (!neo_vpage_setup(pl.vsz, pl.vflash, pl.sz[4] ? pl.sz[3] : 0, vcache, VP_CACHE >> NEO_VPAGE_SHIFT,
+                             vp_sram, vp_read_card)) {
+            printf("run: %s: no room for its samples' tables\n", path);
+            return false;
+        }
+        printf("run: %s: samples %lu KB in flash, a cache of %u KB for the other %lu KB\n", path,
+               (unsigned long)(pl.vflash / 1024), VP_CACHE / 1024, (unsigned long)((pl.vsz - pl.vflash) / 1024));
+    }
     return true;
 }
 
@@ -578,6 +618,8 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
         return NULL;
     }
     geo_neo_set_c(NULL);
+    geo_m68k_set_p_lo(NULL);
+    neo_vpage_off();
     geo_neo_set_p(NULL);
     geo_neo_set_v(NULL, NULL);
     geo_lspc_set_cpack(NULL);
@@ -594,9 +636,10 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
         if (pl.mode == GAME_CFLASH) {
             at[0] = pl.c_at, len[0] = pl.sz[5], pack[0] = true, parts = 1;
         } else {
-            h.vsz = pl.vsz, h.cflash = pl.cflash, h.pflash = pl.pflash ? pl.sz[0] : 0;
+            const uint32_t vin = pl.vflash ? pl.vflash : pl.vsz;   /* the samples' bytes in flash */
+            h.vsz = vin, h.cflash = pl.cflash, h.pflash = pl.pflash ? pl.sz[0] : 0;
             if (pl.pflash) at[parts] = 4096u, len[parts] = pl.sz[0], swap[parts++] = true;
-            at[parts] = pl.v_at, len[parts++] = pl.vsz;
+            at[parts] = pl.v_at, len[parts++] = vin;
             if (pl.cflash) at[parts] = pl.c_at, len[parts] = pl.cflash, pack[parts++] = true;
         }
         if (!cart_have(&h)) {
@@ -623,10 +666,15 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
             uint8_t *v = cart_data();   /* cart_write: each part from a 4 KB boundary */
             if (pl.pflash) {
                 geo_neo_set_p(v);
+                if (pl.ngh == 0x242) {   /* KOF '98: its protection writes into the first 64 KB: a copy */
+                    uint8_t *lo = frank_psram_malloc(0x10000);
+                    if (lo) memcpy(lo, v, 0x10000);
+                    geo_m68k_set_p_lo(lo);
+                }
                 v += (pl.sz[0] + 4095u) & ~4095u;
             }
             geo_neo_set_v(v, pl.sz[4] ? v + pl.sz[3] : v);
-            cp_flash = v + ((pl.vsz + 4095u) & ~4095u);
+            cp_flash = v + (((pl.vflash ? pl.vflash : pl.vsz) + 4095u) & ~4095u);
             geo_neo_set_c((uint8_t *)cp_flash);
         }
     }
@@ -764,6 +812,7 @@ static void cmd_stat(const char *a) {
     if (game_mode == GAME_PAGED) {
         printf("stat: sprite cache: %lu misses, %lu ms (%lu ms of it the card's)\n", (unsigned long)cp_misses,
                (unsigned long)(cp_miss_us / 1000), (unsigned long)(cp_read_us / 1000));
+        neo_vpage_stat();
         cp_misses = cp_miss_us = cp_read_us = 0;
     }
 #ifdef GEO_YM_SPLIT

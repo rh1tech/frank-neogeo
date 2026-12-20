@@ -22,6 +22,7 @@
 #include "geo.h"
 #include "geo_ymfm.h"
 #include "geo_serial.h"
+#include "neo_vpage.h"
 #include "ymfm/ymfm_ssg.h"
 #include "ymfm/ymfm.h"
 #include "ymfm/ymfm_adpcm.h"
@@ -80,8 +81,16 @@ YM1_HOT uint8_t ymfm_external_read(uint32_t type, uint32_t address) {
     geo_pagetrace(type == ACCESS_ADPCM_A ? 1 : 2, address);
 #endif
     switch (type) {
-        case ACCESS_ADPCM_A: return address > rd->v1sz ? 0 : vread(rd->v1, address);
-        case ACCESS_ADPCM_B: return address > rd->v2sz ? 0 : vread(rd->v2, address);
+        case ACCESS_ADPCM_A:
+            if (address > rd->v1sz) return 0;
+            if (neo_vp_flash && address >= neo_vp_flash) return neo_vpage_byte(address);   /* paged in (neo_vpage.c) */
+            return vread(rd->v1, address);
+        case ACCESS_ADPCM_B: {
+            if (address > rd->v2sz) return 0;
+            const uint32_t o = (uint32_t)(rd->v2 - rd->v1) + address;   /* in the V ROMs */
+            if (neo_vp_flash && o >= neo_vp_flash) return neo_vpage_byte(o);
+            return vread(rd->v2, address);
+        }
         default: return 0;
     }
 }
