@@ -18,17 +18,25 @@ enum { AOUT_AUTO, AOUT_HDMI, AOUT_I2S, AOUT_PWM, AOUT_HAT, AOUT_OFF, AOUT_COUNT 
 /* AUTO: a frame begun behind the display is run but not drawn (its sound
  * made all the same); OFF: every frame drawn, the game slower where it must */
 enum { SKIP_AUTO, SKIP_OFF, SKIP_COUNT };
+/* the CRT look: scanlines (every second output line at 1/2) or a grille
+ * (each pixel's second output column at 3/4); one at a time */
+enum { CRT_OFF, CRT_SCANLINES, CRT_GRILLE, CRT_COUNT };
 /* the inputs, each given to a player: the NES/SNES ports, the USB pads in
  * the order they were connected, the keyboards (all of them as one) */
 enum { IN_NES1, IN_NES2, IN_USB1, IN_USB2, IN_USB3, IN_USB4, IN_KBD, IN_COUNT };
 #define IN_USB_PADS 4
 enum { PLAYER_OFF, PLAYER_1, PLAYER_2, PLAYER_COUNT };
+/* the YM2610's voices: FM 1..4, the SSG (three square waves and noise), the
+ * ADPCM-A samples (six channels), ADPCM-B (one) */
+enum { CH_FM1, CH_FM2, CH_FM3, CH_FM4, CH_SSG, CH_ADPCMA, CH_ADPCMB, CH_COUNT };
 
 typedef struct {
     /* picture */
     uint8_t frameskip;             /* SKIP_* */
+    uint8_t crt;                   /* CRT_* */
     /* sound */
     uint8_t audio_out, volume;     /* volume 0..10 */
+    uint8_t channel[CH_COUNT];     /* each voice heard */
     /* system */
     uint8_t welcome;
     /* controls */
@@ -49,6 +57,7 @@ bool settings_apply_line(char *line);
 
 extern const char *const set_aout_names[AOUT_COUNT];
 extern const char *const set_skip_names[SKIP_COUNT];
+extern const char *const set_crt_names[CRT_COUNT];
 extern const char *const set_player_names[PLAYER_COUNT];
 extern const char *const set_input_names[IN_COUNT];   /* "NES port 1" ... */
 extern const char *const set_input_keys[IN_COUNT];    /* their keys in the file */

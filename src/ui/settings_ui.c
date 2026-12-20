@@ -50,11 +50,24 @@ static item_t picture[] = {
      "Auto: a frame the board is late for is run but not drawn, so the game and its sound keep full speed. "
      "Off: every frame drawn, the game slower where it must be.",
      ACT_NONE, -1},
+    {"CRT effect", IT_CHOICE, &g_set.crt, CRT_COUNT, set_crt_names,
+     "A tube's look. Scanlines: a dark line between the picture's lines (a TV). "
+     "Grille: a dark gap between its columns (an aperture-grille monitor).", ACT_NONE, -1},
 };
 static item_t sound[] = {
     {"Output", IT_CHOICE, &g_set.audio_out, AOUT_COUNT, set_aout_names,
      "HDMI: in the cable. Board: its own jack, the picture as DVI.", ACT_NONE, -1},
     {"Volume", IT_RANGE, &g_set.volume, 10, NULL, "The master volume.", ACT_NONE, -1},
+};
+#define CHANNEL_ITEM(ch, name, help) {name, IT_CHOICE, &g_set.channel[ch], 2, onoff_names, help, ACT_NONE, -1}
+static item_t channels[] = {
+    CHANNEL_ITEM(CH_FM1, "FM 1", "The YM2610's first FM voice: the music."),
+    CHANNEL_ITEM(CH_FM2, "FM 2", "The second FM voice."),
+    CHANNEL_ITEM(CH_FM3, "FM 3", "The third FM voice."),
+    CHANNEL_ITEM(CH_FM4, "FM 4", "The fourth FM voice."),
+    CHANNEL_ITEM(CH_SSG, "SSG", "Three square waves and noise: beeps, some music."),
+    CHANNEL_ITEM(CH_ADPCMA, "ADPCM-A", "The six sample channels: voices, explosions, drums."),
+    CHANNEL_ITEM(CH_ADPCMB, "ADPCM-B", "The seventh sample channel: often music."),
 };
 #define INPUT_ITEM(in, help) \
     {NULL, IT_CHOICE, &g_set.player[in], PLAYER_COUNT, set_player_names, help, ACT_NONE, in}
@@ -81,10 +94,11 @@ static const struct {
 #define ITEMS(a) a, (int)(sizeof a / sizeof a[0])
     {"Picture", ITEMS(picture)},
     {"Sound", ITEMS(sound)},
+    {"Channels", ITEMS(channels)},
     {"Controls", ITEMS(controls)},
     {"System", ITEMS(system_items)},
 };
-#define N_CATS 4
+#define N_CATS 5
 
 static const settings_ui_ctx_t *ctx;
 static int cat, item;

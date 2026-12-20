@@ -140,6 +140,7 @@ static int __not_in_flash_func(resample)(const int16_t *src, unsigned n, uint32_
 void neo_ym1_init(void);
 void neo_ym1_apply(uint32_t e);
 void neo_ym1_sample(int16_t *lr);
+void neo_ym1_voices(unsigned fm, bool ssg, bool adpcm_a, bool adpcm_b);
 
 #define YQ_LOG 2048u   /* log entries queued (a ring) */
 #define YQ_FRAMES 4u
@@ -183,9 +184,17 @@ static uint32_t y1out[FRAME_OUT + 16];
 static unsigned y1_s, y1_k, y1_m, y1_pos;
 static bool y1_pushing;
 
+static volatile uint32_t c1_idle_us;   /* core 1's time with nothing to do (stat) */
+
 static void __not_in_flash_func(core1_idle)(void) {
     if (NEO_C1_FETCH && ym1_on && geo_lspc_fetch_rows()) return;   /* core 0's sprite rows first: it waits for them */
-    if (yq_frame_head == yq_frame_tail) return;
+    if (yq_frame_head == yq_frame_tail) {
+        static uint32_t was;   /* idle from the last call to this one, if that one was idle too */
+        const uint32_t now = time_us_32();
+        if (was && now - was < 50) c1_idle_us += now - was;
+        was = now;
+        return;
+    }
     __dmb();
     const uint32_t fi = yq_frame_head % YQ_FRAMES;
     const uint32_t at = yq_frame[fi].at;
@@ -680,6 +689,8 @@ static void cmd_stat(const char *a) {
            (unsigned long)a_dropped, aout >= 0 ? frank_audio_free() : 0,
            (unsigned long)(us && aout >= 0 ? (uint64_t)(frank_audio_consumed() - played0) * 1000000u / us : 0));
     played0 = aout >= 0 ? frank_audio_consumed() : 0;
+    printf("stat: core 1 idle %lu%%\n", (unsigned long)(us ? (uint64_t)c1_idle_us * 100 / us : 0));
+    c1_idle_us = 0;
     printf("stat: frames drawn %lu avg %lu us, not drawn %lu avg %lu us\n", (unsigned long)draw_n,
            (unsigned long)(draw_n ? draw_sum / draw_n : 0), (unsigned long)skip_n, (unsigned long)(skip_n ? skip_sum / skip_n : 0));
     skip_sum = skip_n = draw_sum = draw_n = 0;
@@ -723,6 +734,11 @@ static void cmd_fskip(const char *a) {
     frameskip_all = atoi(a) == 2;
     printf("fskip: %s\n", frameskip_on ? "on" : "off");
 }
+static void cmd_crt(const char *a) {   /* the CRT look for now (not saved) */
+    const int c = atoi(a);
+    neo_video_set_crt(c);
+    printf("crt: %d\n", c);
+}
 static void cmd_prof1(const char *a) { frank_prof_start_core1((uint32_t)atoi(a)); }
 
 static void run_frame(void) {
@@ -764,6 +780,10 @@ static void apply_audio_out(void) {
 
 static void settings_apply(void) {
     frameskip_on = g_set.frameskip == SKIP_AUTO;
+    neo_video_set_crt(g_set.crt);
+    neo_ym1_voices((unsigned)(g_set.channel[CH_FM1] | g_set.channel[CH_FM2] << 1 | g_set.channel[CH_FM3] << 2 |
+                              g_set.channel[CH_FM4] << 3),
+                   g_set.channel[CH_SSG], g_set.channel[CH_ADPCMA], g_set.channel[CH_ADPCMB]);
     if (aout < 0 && g_set.audio_out != AOUT_OFF) apply_audio_out();
     if (aout >= 0) frank_audio_set_volume(g_set.volume ? (unsigned)(10 - g_set.volume) : 16u);
 }
@@ -941,6 +961,7 @@ int main(void) {
     frank_console_add("shot", cmd_shot, "the next drawn frame to /neogeo/shot.raw (304x224 BGR555)");
     frank_console_add("prof", cmd_prof, "US: sample core 0's PC every US microseconds");
     frank_console_add("fskip", cmd_fskip, "0|1: frames behind the display emulated but not drawn");
+    frank_console_add("crt", cmd_crt, "N: the CRT look, 0 off, 1 scanlines, 2 grille (not saved)");
     frank_console_add("prof1", cmd_prof1, "US: sample core 1's PC every US microseconds");
     const FRESULT sd = frank_sd_mount();
     printf("sd: %s\n", sd == FR_OK ? "mounted" : "no card");

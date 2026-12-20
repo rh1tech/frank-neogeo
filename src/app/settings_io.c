@@ -12,6 +12,8 @@
 #include "ff.h"
 #include "settings.h"
 
+static const char *const channel_keys[CH_COUNT] = {"fm_1", "fm_2", "fm_3", "fm_4", "ssg", "adpcm_a", "adpcm_b"};
+
 static int find(const char *v, const char *const *names, int n) {
     for (int i = 0; i < n; i++)
         if (!strcasecmp(v, names[i])) return i;
@@ -27,6 +29,8 @@ static bool apply(const char *k, char *v) {
     int i;
     if (!strcmp(k, "frameskip")) {
         if ((i = find(v, set_skip_names, SKIP_COUNT)) >= 0) g_set.frameskip = (uint8_t)i;
+    } else if (!strcmp(k, "crt")) {
+        if ((i = find(v, set_crt_names, CRT_COUNT)) >= 0) g_set.crt = (uint8_t)i;
     } else if (!strcmp(k, "audio")) {
         if ((i = find(v, set_aout_names, AOUT_COUNT)) >= 0) g_set.audio_out = (uint8_t)i;
     } else if (!strcmp(k, "volume")) {
@@ -38,6 +42,11 @@ static bool apply(const char *k, char *v) {
     } else if (!strcmp(k, "browser_file")) {
         snprintf(g_set.last_file, sizeof g_set.last_file, "%s", v);
     } else {
+        for (int c = 0; c < CH_COUNT; c++)
+            if (!strcmp(k, channel_keys[c])) {
+                g_set.channel[c] = (uint8_t)boolean(v);
+                return true;
+            }
         for (int in = 0; in < IN_COUNT; in++)
             if (!strcmp(k, set_input_keys[in])) {
                 g_set.player[in] = clamp(atoi(v), PLAYER_COUNT - 1);
@@ -75,8 +84,10 @@ bool settings_save(void) {
     if (f_open(&f, SETTINGS_PATH, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
     f_printf(&f, "; frank-neogeo settings\n");
     f_printf(&f, "frameskip = %s\n", set_skip_names[g_set.frameskip]);
+    f_printf(&f, "crt = %s\n", set_crt_names[g_set.crt]);
     f_printf(&f, "audio = %s\n", set_aout_names[g_set.audio_out]);
     f_printf(&f, "volume = %d\n", g_set.volume * 10);
+    for (int c = 0; c < CH_COUNT; c++) f_printf(&f, "%s = %s\n", channel_keys[c], g_set.channel[c] ? "on" : "off");
     f_printf(&f, "welcome = %s\n", g_set.welcome ? "on" : "off");
     for (int in = 0; in < IN_COUNT; in++) f_printf(&f, "%s = %d\n", set_input_keys[in], g_set.player[in]);
     f_printf(&f, "browser_path = %s\nbrowser_file = %s\n", g_set.last_dir, g_set.last_file);

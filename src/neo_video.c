@@ -49,6 +49,32 @@ static const frank_window_t game_window = {.x = 16, .y = WIN_Y, .w = 608, .h = 2
 static const frank_window_t ui_window = {.x = 0, .y = 0, .w = NEO_UI_W, .h = NEO_UI_H, .src_x = 0,
                                          .src_y = 0, .yscale = 1, .border = 0};
 
+/* the CRT look (neo_video_set_crt): scanlines through the line's dim flag;
+ * the grille's rows made here at full width, each pixel's second column at
+ * 3/4 (frank-sdk's own column mask takes 26 KB of SRAM on HSTX) */
+static volatile uint8_t scan_flags, grille;
+static uint32_t grille_row = ~0u;
+static uint16_t grille_buf[2 * NEO_W] __attribute__((aligned(4)));
+
+/* BGR555 at 3/4: each channel less its quarter */
+#define DIM34(c) ((uint16_t)((c) - (((c) >> 2) & 0x1CE7)))
+
+static void __not_in_flash_func(grille_line)(const uint16_t *src) {
+    const uint32_t *s2 = (const uint32_t *)src;
+    uint32_t *d = (uint32_t *)grille_buf;
+    for (int x = 0; x < NEO_W / 2; x++) {
+        const uint32_t v = s2[x], a = v & 0xFFFF, b = v >> 16;
+        d[2 * x] = a | (uint32_t)DIM34(a) << 16;
+        d[2 * x + 1] = b | (uint32_t)DIM34(b) << 16;
+    }
+}
+
+void neo_video_set_crt(int mode) {
+    grille_row = ~0u;
+    scan_flags = mode == 1 ? FRANK_LINE_DIM2 : 0;
+    grille = mode == 2;
+}
+
 void neo_video_wait_vblank(void) {
     const uint32_t f = frank_video_frame_count();
     while (frank_video_frame_count() == f) tight_loop_contents();
@@ -82,6 +108,15 @@ static void __not_in_flash_func(line_cb)(uint32_t row, uint32_t sub, frank_line_
         return;
     }
     if (row >= NEO_H) return;   /* px NULL: the border */
+    if (sub) out->flags = scan_flags;   /* scanlines: each row's second line */
+    if (grille) {   /* the row at full width, once for its two lines */
+        if (row != grille_row) grille_line(&fb[row * NEO_W]), grille_row = row;
+        out->px = grille_buf;
+        out->w = 2 * NEO_W;
+        out->fmt = FRANK_PX_RGB555;
+        out->xscale = 1;
+        return;
+    }
     if (row == 0 && sub == 0) {
         row0_at = frank_video_lines();
         row0_seen = true;

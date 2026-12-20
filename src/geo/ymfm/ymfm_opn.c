@@ -1030,6 +1030,9 @@ void ym2610_write(uint32_t offset, uint8_t data)
    the timers, the ADPCM end flags; the SSG's registers): no FM, no output.
    The sound is made by a second chip on core 1 from the register writes. */
 int ym2610_status_only;
+/* frank-neogeo: the voices heard (the settings' channels): FM channel bits,
+   ADPCM-A channel bits, ADPCM-B; their state runs on either way */
+uint8_t ym2610_fm_on = 0x3f, ym2610_adpcm_a_on = 0x3f, ym2610_adpcm_b_on = 1;
 uint32_t fm_engine_clock_env_only(void);
 
 static inline void ym2610_clock_fm_and_adpcm(void)
@@ -1055,11 +1058,12 @@ static inline void ym2610_clock_fm_and_adpcm(void)
 
 	// update the FM content; OPNB is 13-bit with no intermediate clipping
 	m_last_fm[0] = m_last_fm[1] = m_last_fm[2] = 0;
-	fm_engine_output(m_last_fm, 1, 32767, m_fm_mask);
+	fm_engine_output(m_last_fm, 1, 32767, m_fm_mask & ym2610_fm_on);
 
 	// mix in the ADPCM and clamp
-	adpcm_a_engine_output(m_last_fm, 0x3f);
-	adpcm_b_engine_output(m_last_fm, 1);
+	adpcm_a_engine_output(m_last_fm, 0x3f & ym2610_adpcm_a_on);
+	if (ym2610_adpcm_b_on)
+		adpcm_b_engine_output(m_last_fm, 1);
 
 	m_last_fm[0] = clamp(m_last_fm[0], -32768, 32767);
 	m_last_fm[1] = clamp(m_last_fm[1], -32768, 32767);

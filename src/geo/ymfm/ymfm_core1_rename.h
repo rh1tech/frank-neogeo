@@ -101,3 +101,6 @@
 #define ymfm_sync_check_interrupts c1_ymfm_sync_check_interrupts
 #define ymfm_sync_mode_write c1_ymfm_sync_mode_write
 #define ymfm_update_irq c1_ymfm_update_irq
+#define ym2610_fm_on c1_ym2610_fm_on
+#define ym2610_adpcm_a_on c1_ym2610_adpcm_a_on
+#define ym2610_adpcm_b_on c1_ym2610_adpcm_b_on

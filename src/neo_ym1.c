@@ -33,6 +33,7 @@ void neo_ym1_set_wrap(int w);
 void neo_ym1_render(const uint32_t *log, unsigned n, unsigned nsamples, int16_t *out);
 void neo_ym1_apply(uint32_t e);
 void neo_ym1_sample(int16_t *lr);
+void neo_ym1_voices(unsigned fm, bool ssg, bool adpcm_a, bool adpcm_b);
 
 #ifdef PICO_ON_DEVICE
 #define YM1_HOT __attribute__((section(".time_critical.ym1")))   /* core 1's: SRAM */
@@ -117,9 +118,22 @@ YM1_HOT void neo_ym1_apply(uint32_t e) {
 }
 
 /* the next sample, left and right, mixed as geo_ymfm_exec does */
+extern uint8_t ym2610_fm_on, ym2610_adpcm_a_on, ym2610_adpcm_b_on;   /* (renamed: this chip's) */
+static uint8_t ssg_on = 1;
+
+/* the voices heard: FM 1-4 (bits 0-3), the SSG, ADPCM-A, ADPCM-B */
+void neo_ym1_voices(unsigned fm, bool ssg, bool adpcm_a, bool adpcm_b) {
+    /* the YM2610's FM channels are the OPNB's 1, 2, 4 and 5 */
+    ym2610_fm_on = (uint8_t)((fm & 1) << 1 | (fm & 2) << 1 | (fm & 4) << 2 | (fm & 8) << 2);
+    ssg_on = ssg;
+    ym2610_adpcm_a_on = adpcm_a ? 0x3f : 0;
+    ym2610_adpcm_b_on = adpcm_b;
+}
+
 YM1_HOT void neo_ym1_sample(int16_t *lr) {
     int32_t o[3];
     ym2610_generate(o);
+    if (!ssg_on) o[2] = 0;
     lr[0] = mix(o[0], o[2]);
     lr[1] = mix(o[1], o[2]);
 }

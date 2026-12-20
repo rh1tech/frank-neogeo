@@ -46,6 +46,8 @@ void neo_video_set_ui(bool on);
 bool neo_video_ui(void);
 void neo_video_set_ui_palette(const uint8_t (*rgb)[3]);
 void neo_video_wait_vblank(void);
+/* the CRT look: 0 off, 1 scanlines, 2 a grille */
+void neo_video_set_crt(int mode);
 
 void neo_video_clear(uint16_t bgr);
 void neo_video_text(int col, int row, const char *s, uint16_t fg, uint16_t bg);
