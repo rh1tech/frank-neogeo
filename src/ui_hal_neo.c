@@ -51,7 +51,20 @@ uint32_t ui_hal_quantize(uint32_t c) {   /* HSTX: 5 bits a channel */
     return out;
 }
 
-void *ui_hal_alloc(size_t n) { return frank_psram_malloc(n); }
+/* the menus' memory: from the pool lent while the in-game menu is shown
+ * (nc_main.c: a game's sprite cache or free PSRAM), else the heap */
+uint8_t *ui_pool;
+size_t ui_pool_size, ui_pool_used;
+
+void *ui_hal_alloc(size_t n) {
+    n = (n + 7) & ~(size_t)7;
+    if (ui_pool && ui_pool_used + n <= ui_pool_size) {
+        void *p = ui_pool + ui_pool_used;
+        ui_pool_used += n;
+        return p;
+    }
+    return frank_psram_malloc(n);
+}
 
 /* mono samples at 44.1 kHz, as many as the ring takes */
 void ui_hal_audio(const int16_t *s, int n) {

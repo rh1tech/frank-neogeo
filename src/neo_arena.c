@@ -20,25 +20,41 @@ extern lspc_t lspc;
 _Static_assert(sizeof(lspc_t) == 86040, "neo_arena.S: the LSPC's size");
 _Static_assert(NEO_W * NEO_H * 2 == 304 * 224 * 2, "neo_arena.S: the picture's size");
 
-static uint8_t *aside;   /* PSRAM: the game's memory while a menu is shown */
+#include "ff.h"
+
+#define ASIDE_FILE "/neogeo/saves/arena.tmp"   /* where it goes when PSRAM has no room */
+static uint8_t *aside;   /* PSRAM, or NULL: the card */
 static bool out;
 
-bool neo_arena_game_out(void) {
+bool neo_arena_game_out(uint8_t *dst) {
     if (out) return true;
-    if (!aside) aside = frank_psram_malloc(NEO_ARENA_BYTES);
-    if (!aside) return false;
-    memcpy(aside, neo_arena, NEO_ARENA_BYTES);
+    aside = dst;
+    if (dst) {
+        memcpy(dst, neo_arena, NEO_ARENA_BYTES);
+    } else {
+        f_mkdir("/neogeo/saves");
+        FIL f;
+        UINT bw = 0;
+        if (f_open(&f, ASIDE_FILE, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
+        const bool ok = f_write(&f, neo_arena, NEO_ARENA_BYTES, &bw) == FR_OK && bw == NEO_ARENA_BYTES;
+        f_close(&f);
+        if (!ok) return false;
+    }
     out = true;
     return true;
 }
 
 void neo_arena_game_in(void) {
     if (!out) return;
-    memcpy(neo_arena, aside, NEO_ARENA_BYTES);
+    if (aside) {
+        memcpy(neo_arena, aside, NEO_ARENA_BYTES);
+    } else {
+        FIL f;
+        UINT br = 0;
+        if (f_open(&f, ASIDE_FILE, FA_READ) == FR_OK) {
+            f_read(&f, neo_arena, NEO_ARENA_BYTES, &br);
+            f_close(&f);
+        }
+    }
     out = false;
-}
-
-/* the PSRAM for it taken early, before a game's cache takes the rest */
-void neo_arena_reserve(void) {
-    if (!aside) aside = frank_psram_malloc(NEO_ARENA_BYTES);
 }

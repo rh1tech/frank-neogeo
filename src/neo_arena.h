@@ -14,9 +14,7 @@
 extern uint8_t neo_arena[], neo_arena_end[];
 #define NEO_ARENA_BYTES ((uint32_t)(neo_arena_end - neo_arena))
 
-/* the game's memory in the arena to PSRAM and back, around a menu; false:
- * no PSRAM for it */
-bool neo_arena_game_out(void);
+/* the game's memory in the arena to dst (NEO_ARENA_BYTES of PSRAM) or, dst
+ * NULL, to the card, and back, around a menu; false: it could not */
+bool neo_arena_game_out(uint8_t *dst);
 void neo_arena_game_in(void);
-/* its PSRAM taken now (before a game's page cache takes the rest) */
-void neo_arena_reserve(void);

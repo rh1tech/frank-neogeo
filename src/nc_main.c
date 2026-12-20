@@ -864,14 +864,56 @@ static void take_shot(void) {
 static bool no_slot(int slot, uint8_t *thumb) { (void)slot, (void)thumb; return false; }
 static bool no_save(int slot) { (void)slot; return false; }
 
+/* the in-game menu's memory, lent only while it is shown: its two screens,
+ * its small things (the save slots' pictures) and the game's arena put
+ * aside - from the end of a paged game's sprite cache (those pages read
+ * from the card again after it), else from free PSRAM (the arena to the
+ * card when there is not room for it too). The same place each time: the
+ * menus keep pointers into it. */
+#define MENU_SCREENS (2u * 640u * 480u)
+#define MENU_SMALL (INGAME_SLOTS * THUMB_W * THUMB_H + 16u * 1024u)
+extern uint8_t *ui_pool;
+extern size_t ui_pool_size, ui_pool_used;
+
+static uint8_t *menu_lend(uint8_t **arena_dst) {
+    static uint8_t *base;
+    static bool with_arena;
+    const size_t need = MENU_SCREENS + MENU_SMALL + NEO_ARENA_BYTES;
+    if (game_mode == GAME_PAGED) {
+        const unsigned k = (unsigned)((need + CPAGE - 1) / CPAGE);
+        if (k >= cp_slots) return NULL;
+        for (unsigned i = cp_slots - k; i < cp_slots; i++) {   /* those pages out of the cache */
+            if (cp_owner[i] != 0xffffu) cp_tab[cp_owner[i]] = 0xffffu;
+            cp_owner[i] = 0xffffu, cp_ref[i] = 0, cp_job[i] = 0xffffffffu;
+        }
+        base = cp_cache + (size_t)(cp_slots - k) * CPAGE;
+        with_arena = true;
+    } else if (!base) {
+        base = frank_psram_malloc(need), with_arena = base != NULL;
+        if (!base) base = frank_psram_malloc(MENU_SCREENS + MENU_SMALL);
+    }
+    if (!base) return NULL;
+    *arena_dst = with_arena ? base + MENU_SCREENS + MENU_SMALL : NULL;
+    ui_bg = base, ui_back = base + 640 * 480;
+    ui_pool = base + MENU_SCREENS, ui_pool_size = MENU_SMALL, ui_pool_used = 0;
+    return base;
+}
+
 /* the game paused under its menu: its memory aside, the menus in the arena */
 static void ingame(void) {
     frank_crumb(STAGE_MENU, 1);
     take_shot();
-    if (!neo_arena_game_out()) {
-        printf("menu: no PSRAM to put the game aside\n");
+    uint8_t *arena_dst = NULL;
+    if (!menu_lend(&arena_dst)) {
+        printf("menu: no memory for it\n");
         return;
     }
+    if (!neo_arena_game_out(arena_dst)) {
+        printf("menu: the game could not be put aside\n");
+        ui_pool = NULL;
+        return;
+    }
+    ui_init();
     neo_video_set_ui(true);
     ingame_ctx_t ic = {.shot = shot_px, .rgb = (const uint8_t (*)[3])shot_rgb, .title = game_name,
                        .slot_thumb = no_slot, .save = no_save, .load = no_save};
@@ -884,6 +926,7 @@ static void ingame(void) {
         if (r == IG_QUIT) restart_into(NULL);
         neo_video_set_ui(false);
         neo_arena_game_in();
+        ui_pool = NULL;
         if (r == IG_RESET) geo_reset(1);
         break;
     }
@@ -925,13 +968,10 @@ int main(void) {
     }
     if (!autorun[0]) menus();   /* the welcome screen and the browser: a game chosen restarts the board */
 
-    /* a game: the menus' PSRAM first (the arena put aside, the screens), then
-     * the game, before the BIOS when both fit (the BIOS zip, freed, leaves no
+    /* a game, before the BIOS when both fit (the BIOS zip, freed, leaves no
      * hole in front of it), else after. The BIOS: /neogeo/bios/neogeo_min.zip
      * (its four files: uni-bios_4_0.rom, 000-lo.lo, sfix.sfix, sm1.sm1) or
      * MAME's neogeo.zip; its unpacking needs the zip and ~640 KB more */
-    neo_arena_reserve();
-    ui_init();
     const char *bios_path = "/neogeo/bios/neogeo_min.zip";
     FILINFO fi;
     if (sd != FR_OK || f_stat(bios_path, &fi) != FR_OK) bios_path = "/neogeo/bios/neogeo.zip";
