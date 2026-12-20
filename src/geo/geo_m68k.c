@@ -71,7 +71,12 @@ static void geo_m68k_cart_write_16(unsigned address, unsigned value);
 static romdata_t *romdata = NULL;
 
 // Main RAM
+#ifdef GEO_ARENA   /* frank-neogeo: the board's arena (src/neo_arena.S) */
+extern uint8_t geo_m68k_ram[SIZE_64K];
+#define ram geo_m68k_ram
+#else
 static uint8_t ram[SIZE_64K];
+#endif
 
 // Dynamic FIX data
 /* frank-neogeo's speed test: 128 KB, only for the cartridges whose fix

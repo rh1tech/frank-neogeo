@@ -43,7 +43,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 static void (*geo_lspc_fixline)(void);
 
+#ifdef GEO_ARENA   /* frank-neogeo: the board's arena (src/neo_arena.S) */
+extern lspc_t lspc;
+#else
 static lspc_t lspc;
+#endif
 static romdata_t *romdata = NULL;
 
 static uint32_t *vbuf = NULL;
@@ -90,7 +94,11 @@ static unsigned fixbanksw = 0;
 static uint32_t crommask = 0;
 
 // Dynamic output palette with values converted from palette RAM
+#ifdef GEO_ARENA
+extern uint16_t palette_normal[SIZE_8K];
+#else
 static uint16_t palette_normal[SIZE_8K];
+#endif
 #ifdef PICO_ON_DEVICE
 __attribute__((section(".psram_bss")))   /* frank-neogeo: the shadow's, seldom on: out of SRAM */
 #endif

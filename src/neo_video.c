@@ -26,19 +26,61 @@
 #include "frank/video.h"
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
+#include "neo_arena.h"
 
 #include "../frank-sdk/drivers/video/composite/font8x8.h"
 
 #define WIN_Y ((480 - 2 * NEO_H) / 2)   /* 16 */
 
-static uint16_t fb[NEO_H * NEO_W] __attribute__((aligned(4)));
+extern uint16_t neo_fb[NEO_H * NEO_W];   /* in the arena (neo_arena.S) */
+#define fb neo_fb
 static volatile uint32_t row0_at;   /* frank_video_lines() when the builder last took row 0 */
 static volatile bool row0_seen;
 
+static volatile bool ui_on;   /* the menus' 640x480 in the arena, not the game */
+
 uint16_t *neo_video_fb(void) { return fb; }
 
-/* in the line IRQ on core 1: a row of the frame buffer */
+/* the 304 columns the Neo-Geo shows (8..311): the LSPC's first and last 8
+ * are overscan, which a monitor does not show and the chip leaves as it
+ * likes (lines at the edges); black there, as Geolith's libretro crops */
+static const frank_window_t game_window = {.x = 16, .y = WIN_Y, .w = 608, .h = 2 * NEO_H, .src_x = 0,
+                                           .src_y = 0, .yscale = 2, .border = 0};
+static const frank_window_t ui_window = {.x = 0, .y = 0, .w = NEO_UI_W, .h = NEO_UI_H, .src_x = 0,
+                                         .src_y = 0, .yscale = 1, .border = 0};
+
+void neo_video_wait_vblank(void) {
+    const uint32_t f = frank_video_frame_count();
+    while (frank_video_frame_count() == f) tight_loop_contents();
+}
+
+/* black first: the frame of the change shows the other one's rows */
+void neo_video_set_ui(bool on) {
+    if (on == ui_on) return;
+    static const uint8_t black[256][3];
+    frank_video_set_palette(&black[0][0], 3);
+    neo_video_wait_vblank();
+    ui_on = on;
+    frank_video_set_window(on ? &ui_window : &game_window);
+    neo_video_wait_vblank();
+    neo_video_wait_vblank();
+}
+
+bool neo_video_ui(void) { return ui_on; }
+
+void neo_video_set_ui_palette(const uint8_t (*rgb)[3]) { frank_video_set_palette(&rgb[0][0], 3); }
+
+
+/* in the line IRQ on core 1: a row of the frame buffer, or of the menus' screen */
 static void __not_in_flash_func(line_cb)(uint32_t row, uint32_t sub, frank_line_t *out) {
+    if (ui_on) {
+        if (row >= NEO_UI_H) return;
+        out->px = neo_arena + row * NEO_UI_W;
+        out->w = NEO_UI_W;
+        out->fmt = FRANK_PX_PAL8;
+        out->xscale = 1;
+        return;
+    }
     if (row >= NEO_H) return;   /* px NULL: the border */
     if (row == 0 && sub == 0) {
         row0_at = frank_video_lines();
@@ -53,12 +95,7 @@ static void __not_in_flash_func(line_cb)(uint32_t row, uint32_t sub, frank_line_
 void neo_video_init(void) {
     frank_video_init();
     if (!frank_video_set_line_callback(line_cb)) printf("video: no line callback on %s\n", frank_video_backend());
-    /* the 304 columns the Neo-Geo shows (8..311): the LSPC's first and last 8
-     * are overscan, which a monitor does not show and the chip leaves as it
-     * likes (lines at the edges); black there, as Geolith's libretro crops */
-    const frank_window_t w = {.x = 16, .y = WIN_Y, .w = 608, .h = 2 * NEO_H, .src_x = 0, .src_y = 0,
-                              .yscale = 2, .border = 0};
-    frank_video_set_window(&w);
+    frank_video_set_window(&game_window);
 }
 
 static void (*core1_idle)(void);

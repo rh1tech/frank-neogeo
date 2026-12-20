@@ -58,7 +58,12 @@ unsigned long long geo_opcount[4096];
    place of its own (three XIP cache misses at worst) */
 #define M68K_DC_N 512
 typedef struct { void (*h)(void); unsigned short op; unsigned char cyc; } m68k_dc_t;
+#ifdef GEO_ARENA   /* frank-neogeo: the board's arena (src/neo_arena.S) */
+extern m68k_dc_t m68k_dc[M68K_DC_N];
+_Static_assert(sizeof(m68k_dc_t) * M68K_DC_N == 512 * 8, "neo_arena.S: the dispatch cache's size");
+#else
 static m68k_dc_t m68k_dc[M68K_DC_N];
+#endif
 #define M68K_DC_HASH(op) (((op) ^ ((op) >> 7)) & (M68K_DC_N - 1))
 #else
 extern unsigned char m68ki_cycles[][0x10000];

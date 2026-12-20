@@ -81,12 +81,16 @@ if(NEO_CORE STREQUAL "geo")
     endforeach()
     set_source_files_properties(${YM1_SRC} src/neo_ym1.c PROPERTIES
         COMPILE_OPTIONS "-O2;-w;-include;${GEO}/ymfm/ymfm_core1_rename.h")
-    add_executable(frank_neogeo src/nc_main.c src/neo_video.c src/neo_input.c src/geo_stubs.c ${GEO_SRC}
+    # the menus: frank-genesis's src/ui and src/app, the board's side in src/ui_hal_neo.c
+    set(UI_SRC src/ui/art.c src/ui/browser.c src/ui/browser_view.c src/ui/fonts.c src/ui/gfx.c src/ui/ingame.c
+        src/ui/palette.c src/ui/pixfont.c src/ui/settings_ui.c src/ui/theme.c src/ui/ui_core.c src/ui/welcome.c
+        src/app/romdb.c src/app/settings.c src/app/settings_io.c src/ui_hal_neo.c)
+    add_executable(frank_neogeo src/nc_main.c src/neo_video.c src/neo_input.c src/geo_stubs.c src/neo_arena.c src/neo_arena.S ${UI_SRC} ${GEO_SRC}
         src/neo_ym1.c ${YM1_SRC})
-    target_include_directories(frank_neogeo PRIVATE src ${GEO} ${GEO}/m68k ${GEO}/z80 ${GEO}/ymfm
+    target_include_directories(frank_neogeo PRIVATE src src/ui ${GEO} ${GEO}/m68k ${GEO}/z80 ${GEO}/ymfm
         ${CMAKE_CURRENT_LIST_DIR}/third_party/geolith_miniz ${CMAKE_CURRENT_LIST_DIR}/third_party/geolith_speex)
     target_compile_definitions(frank_neogeo PRIVATE FW_NAME="frank-neogeo" FW_VERSION="${FW_VERSION}"
-        M68K_CONST_TABLES=1 M68K_FAST_MEM=1 GEO_CPACK_INPLACE=1 GEO_YM_SPLIT=1 MINIZ_NO_STDIO MINIZ_NO_TIME)
+        M68K_CONST_TABLES=1 M68K_FAST_MEM=1 GEO_CPACK_INPLACE=1 GEO_YM_SPLIT=1 GEO_ARENA=1 MINIZ_NO_STDIO MINIZ_NO_TIME)
     set(NEO_DEFS "" CACHE STRING "Extra compile definitions (bench variants)")
     if(NEO_DEFS)
         target_compile_definitions(frank_neogeo PRIVATE ${NEO_DEFS})

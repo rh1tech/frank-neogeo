@@ -40,6 +40,13 @@ uint32_t neo_video_skipped(void);
 
 /* a text line on the screen (the 8x8 font, 40 columns, 28 rows), for the
  * messages before a game runs */
+/* the menus' screen (neo_arena: 640x480 colour numbers, the palette below)
+ * or the game, from the next vertical blank (black meanwhile) */
+void neo_video_set_ui(bool on);
+bool neo_video_ui(void);
+void neo_video_set_ui_palette(const uint8_t (*rgb)[3]);
+void neo_video_wait_vblank(void);
+
 void neo_video_clear(uint16_t bgr);
 void neo_video_text(int col, int row, const char *s, uint16_t fg, uint16_t bg);
 #define NEO_RGB(r, g, b) ((uint16_t)(((b) >> 3) << 10 | ((g) >> 3) << 5 | ((r) >> 3)))

@@ -33,17 +33,35 @@
 #include "geo_rtc.h"
 #include "geo_ymfm.h"
 #include "neo_input.h"
+#include "app/settings.h"
+#include "neo_arena.h"
+#include "ui/browser.h"
+#include "ui/ingame.h"
+#include "ui/settings_ui.h"
+#include "ui/ui_core.h"
+#include "ui/welcome.h"
 #include "neo_video.h"
 #include "frank/flash.h"
 #include "hardware/sync.h"
 #include "hardware/xip_cache.h"
 #include "pico/stdlib.h"
 
-enum { STAGE_BOOT = 1, STAGE_LOAD, STAGE_EMULATE, STAGE_IDLE };
+enum { STAGE_BOOT = 1, STAGE_LOAD, STAGE_EMULATE, STAGE_IDLE, STAGE_MENU };
 
 #define FG NEO_RGB(255, 255, 255)
 #define BG NEO_RGB(0, 0, 64)
 #define LAST_FILE "/neogeo/last.txt"
+#define AUTORUN_FILE "/neogeo/autorun.txt"   /* the game the board starts into (the browser's choice) */
+
+/* "mslug" -> "/neogeo/mslug.neo"; a path as it is */
+static void game_path_of(const char *name, char *path, size_t n) {
+    if (name[0] == '/') snprintf(path, n, "%s", name);
+    else snprintf(path, n, "/neogeo/%s.neo", name);
+}
+static const char *base_name(const char *path) {
+    const char *b = strrchr(path, '/');
+    return b ? b + 1 : path;
+}
 
 /* ---- the picture: Geolith's lines 24..247 (libretro's) are the frame buffer's rows ---- */
 
@@ -487,7 +505,7 @@ static bool cp_setup(void) {
 /* the game into memory (and flash): what geo_neo_load takes, NULL if not */
 static void *game_load(const char *name, size_t reserve, size_t *n) {
     char path[96];
-    snprintf(path, sizeof path, "/neogeo/%s.neo", name);
+    game_path_of(name, path, sizeof path);
     plan_t pl;
     if (!game_plan(path, reserve, &pl)) {
         printf("run: %s: not there, or too big (%lu KB; PSRAM free %u KB, flash %lu KB)\n", path,
@@ -503,7 +521,7 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
     if (pl.mode != GAME_PSRAM) {
         cart_header_t h = {CART_MAGIC, CART_LAYOUT, {0}, (uint32_t)pl.fi.fsize,
                            (uint32_t)pl.fi.fdate << 16 | pl.fi.ftime, pl.sz[5], 0, 0};
-        snprintf(h.name, sizeof h.name, "%s", name);
+        snprintf(h.name, sizeof h.name, "%s", base_name(path));
         uint32_t at[3], len[3];
         bool pack[3] = {false, false, false}, swap[3] = {false, false, false};
         int parts = 0;
@@ -523,9 +541,9 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
             if (!ok) return NULL;
             /* the picture does not come back from so many flash writes (core 1
              * parked for each): the board starts again, and finds it in flash */
-            if (f_open(&f, LAST_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+            if (f_open(&f, AUTORUN_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {   /* back into it */
                 UINT bw = 0;
-                f_write(&f, name, strlen(name), &bw);
+                f_write(&f, path, strlen(path), &bw);
                 f_close(&f);
             }
             printf("run: %s is in flash; starting again\n", name);
@@ -588,7 +606,7 @@ static void screen(const char *l1, const char *l2) {
 
 static char game_name[48];
 static bool running;
-static char pending_run[48];
+static char pending_run[300];
 static bool pending_shot;
 static uint32_t played0, skip_sum, skip_n, draw_sum, draw_n;
 static uint32_t frames_run, stat_frames, emu_sum, emu_max, stat_since, late0, skip0;
@@ -598,7 +616,7 @@ static size_t pre_n;
 
 static bool start(const char *name) {
     char path[96];
-    snprintf(path, sizeof path, "/neogeo/%s.neo", name);
+    game_path_of(name, path, sizeof path);
     screen(name, "Loading");
     frank_crumb(STAGE_LOAD, 0);
     running = pacing = false;
@@ -626,7 +644,7 @@ static bool start(const char *name) {
     __dmb();
     ym1_on = true;
 #endif
-    snprintf(game_name, sizeof game_name, "%s", name);
+    snprintf(game_name, sizeof game_name, "%s", base_name(name));
     FIL f;
     UINT bw = 0;
     if (f_open(&f, LAST_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
@@ -729,6 +747,149 @@ static void run_frame(void) {
     frames_run++;
 }
 
+/* ---- the menus (src/ui, after frank-genesis) ---- */
+
+/* the sound output and volume of the settings */
+static void apply_audio_out(void) {
+    static const int outs[AOUT_COUNT] = {FRANK_AUDIO_AUTO, FRANK_AUDIO_HDMI, FRANK_AUDIO_I2S, FRANK_AUDIO_PWM,
+                                         FRANK_AUDIO_HAT, -1};
+    const int o = outs[g_set.audio_out < AOUT_COUNT ? g_set.audio_out : 0];
+    if (o < 0) {
+        aout = -1;
+        return;
+    }
+    aout = aout < 0 ? frank_audio_init((frank_audio_out_t)o, 44100) : frank_audio_switch((frank_audio_out_t)o, 44100);
+    if (aout < 0) aout = frank_audio_init(FRANK_AUDIO_AUTO, 44100);
+}
+
+static void settings_apply(void) {
+    frameskip_on = g_set.frameskip == SKIP_AUTO;
+    if (aout < 0 && g_set.audio_out != AOUT_OFF) apply_audio_out();
+    if (aout >= 0) frank_audio_set_volume(g_set.volume ? (unsigned)(10 - g_set.volume) : 16u);
+}
+
+static bool aout_available(int a) {
+    static const int outs[AOUT_COUNT] = {FRANK_AUDIO_AUTO, FRANK_AUDIO_HDMI, FRANK_AUDIO_I2S, FRANK_AUDIO_PWM,
+                                         FRANK_AUDIO_HAT, -1};
+    return outs[a] < 0 || outs[a] == FRANK_AUDIO_AUTO || frank_audio_available((frank_audio_out_t)outs[a]);
+}
+
+static void save_settings(void) { settings_save(); }
+
+static int input_present(int in) {
+    if (in == IN_KBD) return frank_input_keyboard() != FRANK_KBD_NONE;
+    return -1;
+}
+
+static void run_settings(void) {
+    settings_ui_ctx_t c = {
+        .board = FRANK_BOARD_ID, .version = FW_VERSION, .apply = settings_apply,
+        .apply_audio_out = apply_audio_out, .aout_available = aout_available, .save = save_settings,
+        .input_present = input_present,
+    };
+    settings_ui_run(&c);
+}
+
+/* the board starts again into a game (path), or the browser (NULL) */
+static void __attribute__((noreturn)) restart_into(const char *path) {
+    if (path) {
+        char p[300];
+        game_path_of(path, p, sizeof p);
+        FIL f;
+        UINT bw = 0;
+        if (f_open(&f, AUTORUN_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+            f_write(&f, p, strlen(p), &bw);
+            f_close(&f);
+        }
+        printf("run: %s after a restart\n", p);
+    }
+    settings_save();
+    frank_reboot_clean(false);
+}
+
+static bool console_run_pending(void) { return pending_run[0] != 0; }
+
+/* the welcome screen, then the browser until a game is chosen (the board
+ * then starts again into it) */
+static void __attribute__((noreturn)) menus(void) {
+    neo_video_set_ui(true);
+    ui_init();
+    if (g_set.welcome) welcome_run(FRANK_BOARD_ID, FW_VERSION, "504 MHz");
+    char path[300];
+    for (;;) {
+        frank_crumb(STAGE_MENU, 0);
+        const browser_result_t r = browser_run(path, sizeof path, FRANK_BOARD_ID, FW_VERSION, console_run_pending);
+        if (r == BROWSER_SETTINGS) {
+            run_settings();
+            continue;
+        }
+        restart_into(r == BROWSER_PLAY ? path : pending_run);
+    }
+}
+
+/* F12 on a keyboard, Select + Start or Home on a pad: the in-game menu */
+static bool menu_pressed(void) {
+    const uint32_t p = frank_input_pad(0) | frank_input_pad(1) | neo_input_injected();
+    const bool now = frank_input_key_held(KEY_F12) || (p & FRANK_PAD_HOME) ||
+                     (p & (FRANK_PAD_SELECT | FRANK_PAD_START)) == (FRANK_PAD_SELECT | FRANK_PAD_START);
+    static bool was;
+    const bool edge = now && !was;
+    was = now;
+    return edge;
+}
+
+/* the paused picture for the menu's backdrop: 64 colours (4 levels a channel) */
+static uint8_t *shot_px;   /* PSRAM: SHOT_W x SHOT_H */
+static uint8_t shot_rgb[64][3];
+
+static void take_shot(void) {
+    if (!shot_px) shot_px = frank_psram_malloc(SHOT_W * SHOT_H);
+    if (!shot_px) return;
+    for (int i = 0; i < 64; i++) {
+        shot_rgb[i][0] = (uint8_t)((i >> 4 & 3) * 85);
+        shot_rgb[i][1] = (uint8_t)((i >> 2 & 3) * 85);
+        shot_rgb[i][2] = (uint8_t)((i & 3) * 85);
+    }
+    memset(shot_px, 0, SHOT_W * SHOT_H);
+    const uint16_t *fb = neo_video_fb();
+    const int ox = (SHOT_W - NEO_W) / 2, oy = (SHOT_H - NEO_H) / 2;
+    for (int y = 0; y < NEO_H; y++)
+        for (int x = 0; x < NEO_W; x++) {
+            const uint16_t v = fb[y * NEO_W + x];   /* BGR555 */
+            const unsigned r = (v & 31) >> 3, g = (v >> 5 & 31) >> 3, b = (v >> 10 & 31) >> 3;
+            shot_px[(oy + y) * SHOT_W + ox + x] = (uint8_t)(r << 4 | g << 2 | b);
+        }
+}
+
+static bool no_slot(int slot, uint8_t *thumb) { (void)slot, (void)thumb; return false; }
+static bool no_save(int slot) { (void)slot; return false; }
+
+/* the game paused under its menu: its memory aside, the menus in the arena */
+static void ingame(void) {
+    frank_crumb(STAGE_MENU, 1);
+    take_shot();
+    if (!neo_arena_game_out()) {
+        printf("menu: no PSRAM to put the game aside\n");
+        return;
+    }
+    neo_video_set_ui(true);
+    ingame_ctx_t ic = {.shot = shot_px, .rgb = (const uint8_t (*)[3])shot_rgb, .title = game_name,
+                       .slot_thumb = no_slot, .save = no_save, .load = no_save};
+    for (;;) {
+        const ig_result_t r = ingame_menu(&ic);
+        if (r == IG_SETTINGS) {
+            run_settings();
+            continue;
+        }
+        if (r == IG_QUIT) restart_into(NULL);
+        neo_video_set_ui(false);
+        neo_arena_game_in();
+        if (r == IG_RESET) geo_reset(1);
+        break;
+    }
+    menu_pressed();   /* the press that opened it is not a new one */
+}
+
 int main(void) {
     frank_init(FW_NAME, FW_VERSION);
     frank_crumb(STAGE_BOOT, 0);
@@ -740,36 +901,42 @@ int main(void) {
     frank_console_add("prof1", cmd_prof1, "US: sample core 1's PC every US microseconds");
     const FRESULT sd = frank_sd_mount();
     printf("sd: %s\n", sd == FR_OK ? "mounted" : "no card");
+    settings_load();
 
     neo_video_init();
     neo_video_start(core1_idle);
-    aout = frank_audio_init(FRANK_AUDIO_HDMI, 44100);
-    if (aout < 0) aout = frank_audio_init(FRANK_AUDIO_AUTO, 44100);
     frank_input_init();
     neo_input_init();
     screen("Starting", NULL);
     frank_watchdog_start(4000);
     frank_boot_ok();
 
-    char last[48] = "androdun";
+    settings_apply();
+    char autorun[300] = "";
     FIL f;
     UINT br = 0;
-    if (f_open(&f, LAST_FILE, FA_READ) == FR_OK) {
-        f_read(&f, last, sizeof last - 1, &br);
+    if (sd == FR_OK && f_open(&f, AUTORUN_FILE, FA_READ) == FR_OK) {
+        f_read(&f, autorun, sizeof autorun - 1, &br);
         f_close(&f);
-        last[br] = 0;
-        for (char *p = last; *p; p++)
+        autorun[br] = 0;
+        for (char *p = autorun; *p; p++)
             if (*p == '\r' || *p == '\n') *p = 0;
+        f_unlink(AUTORUN_FILE);   /* once: a game that hangs leaves the board to the browser */
     }
-    /* the BIOS: /neogeo/bios/neogeo_min.zip (its four files: uni-bios_4_0.rom,
-     * 000-lo.lo, sfix.sfix, sm1.sm1) or MAME's neogeo.zip; its unpacking needs
-     * the zip and ~640 KB more for a moment. The game first when both fit (the
-     * zip, freed, leaves no hole in front of it), else after */
+    if (!autorun[0]) menus();   /* the welcome screen and the browser: a game chosen restarts the board */
+
+    /* a game: the menus' PSRAM first (the arena put aside, the screens), then
+     * the game, before the BIOS when both fit (the BIOS zip, freed, leaves no
+     * hole in front of it), else after. The BIOS: /neogeo/bios/neogeo_min.zip
+     * (its four files: uni-bios_4_0.rom, 000-lo.lo, sfix.sfix, sm1.sm1) or
+     * MAME's neogeo.zip; its unpacking needs the zip and ~640 KB more */
+    neo_arena_reserve();
+    ui_init();
     const char *bios_path = "/neogeo/bios/neogeo_min.zip";
     FILINFO fi;
     if (sd != FR_OK || f_stat(bios_path, &fi) != FR_OK) bios_path = "/neogeo/bios/neogeo.zip";
     if (sd == FR_OK && f_stat(bios_path, &fi) == FR_OK) {
-        pre_neo = game_load(last, (size_t)fi.fsize + 640 * 1024, &pre_n);
+        pre_neo = game_load(autorun, (size_t)fi.fsize + 640 * 1024, &pre_n);
     }
     size_t bn = 0;
     void *bios = sd == FR_OK ? load_file(bios_path, &bn) : NULL;
@@ -794,7 +961,7 @@ int main(void) {
         geo_input_sys_set_callback(1, in_stat_b);
         geo_input_sys_set_callback(2, in_systype);
         geo_input_sys_set_callback(3, in_dipsw);
-        start(last);
+        start(autorun);
     }
     stat_since = time_us_32();
 
@@ -804,21 +971,12 @@ int main(void) {
         frank_watchdog_feed();
         frank_console_poll(NULL, NULL);
         frank_input_poll();
-        if (pending_run[0]) {
-            if (running) {   /* one game in PSRAM at a time: the board starts again with the other */
-                FIL f;
-                UINT bw = 0;
-                if (f_open(&f, LAST_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-                    f_write(&f, pending_run, strlen(pending_run), &bw);
-                    f_close(&f);
-                }
-                printf("run: %s after a restart\n", pending_run);
-                frank_reboot_clean(false);
-            }
-            start(pending_run);
-            pending_run[0] = 0;
-        }
+        if (pending_run[0]) restart_into(pending_run);   /* one game in PSRAM at a time */
         if (running) {
+            if (menu_pressed()) {
+                ingame();
+                continue;
+            }
             const bool shot = pending_shot;   /* the frame drawn (not skipped), then saved */
             run_frame();
             if (shot) {
@@ -829,6 +987,7 @@ int main(void) {
         else {
             frank_crumb(STAGE_IDLE, 0);
             sleep_ms(10);
+            if (menu_pressed()) restart_into(NULL);   /* no game: back to the browser */
         }
     }
 }
