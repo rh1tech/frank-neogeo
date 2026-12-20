@@ -34,6 +34,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdint.h>
 #include <time.h>
 
+#include "geo.h"
 #include "geo_rtc.h"
 #include "geo_serial.h"
 
@@ -449,7 +450,7 @@ static inline void geo_rtc_clk_inc(void) {
     year = 0; // If you really trigger this, you win at life.
 }
 
-void geo_rtc_sync(unsigned scycs) {
+GEO_HOT void geo_rtc_sync(unsigned scycs) {
     cycs += scycs;
 
     // Count the 64Hz steps of the divider which have passed

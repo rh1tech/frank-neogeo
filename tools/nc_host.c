@@ -32,7 +32,7 @@ uint16_t *geo_line_ptr(unsigned scanline) {
 }
 
 static unsigned in_js(unsigned port) { (void)port; return 0xff; }
-static unsigned in_stat_a(void) { return 0x07; }
+static unsigned in_stat_a(void) { return 0x1f; }   /* the board's: coin slots 3-4 up, MVS hardware */
 static unsigned in_stat_b(void) { return 0x0f | 0x30; }
 static unsigned in_systype(void) { return 0xc0; }
 static unsigned in_dipsw(void) { return 0xff; }
@@ -189,7 +189,22 @@ int main(int argc, char **argv) {
             static int pat = -1; if (pat < 0) pat = atoi(getenv("NC_SKIP"));
             geo_lspc_set_frameskip((f + 1) % step != 0 && f % pat != 0);
         }
+#ifdef GEO_TRACE2
+        { extern int geo_trace2_on; geo_trace2_on = getenv("NC_T2") && f == atoi(getenv("NC_T2")); }
+#endif
         geo_exec();
+        if (getenv("NC_RAMCRC")) {   /* each frame's work RAM, Z80 RAM, VRAM sums (finding where two builds part) */
+            extern const void *geo_m68k_ram_ptr(void), *geo_z80_ram_ptr(void), *geo_lspc_vram_ptr(void);
+            uint32_t a = 0, b = 0, c = 0;
+            const uint8_t *r = geo_m68k_ram_ptr(); for (int i = 0; i < 65536; i++) a = a * 31 + r[i];
+            r = geo_z80_ram_ptr(); for (int i = 0; i < 2048; i++) b = b * 31 + r[i];
+            r = geo_lspc_vram_ptr(); for (int i = 0; i < 0x11000; i++) c = c * 31 + r[i];
+            fprintf(stderr, "ram %d %08x %08x %08x\n", f, a, b, c);
+            if (getenv("NC_RAMDUMP") && f == atoi(getenv("NC_RAMDUMP"))) {
+                FILE *d = fopen(getenv("NC_RAMFILE"), "wb");
+                fwrite(geo_m68k_ram_ptr(), 1, 65536, d); fwrite(geo_z80_ram_ptr(), 1, 2048, d); fclose(d);
+            }
+        }
 #ifdef GEO_PAGETRACE
         pages_frame();
 #endif

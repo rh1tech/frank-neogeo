@@ -64,7 +64,7 @@ uint16_t *__not_in_flash_func(geo_line_ptr)(unsigned scanline) {
 static uint32_t in_now;   /* neo_input's bits, read once a frame */
 static unsigned in_js(unsigned port) { return ~(in_now >> (8 * port)) & 0xff; }
 static unsigned in_stat_a(void) {   /* the MVS's coin slots (active low), the service button up */
-    unsigned s = 0x07;
+    unsigned s = 0x07 | 0x18;   /* slots 3 and 4 up: the Universe BIOS sees MVS hardware (Geolith's default) */
     if (in_now & NG_IN_COIN1) s &= ~0x01u;
     if (in_now & NG_IN_COIN2) s &= ~0x02u;
     return s;

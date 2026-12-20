@@ -41,6 +41,7 @@
 extern void m68040_fpu_op0(void);
 extern void m68040_fpu_op1(void);
 extern void m68881_mmu_ops(void);
+extern int m68ki_insn_cycles; /* frank-neogeo: (m68k_cycles_run_insn) */
 #if M68K_CONST_TABLES
 /* frank-neogeo: the tables made on the host (tools/gen_geo68k.py, m68kops_neo.c) */
 extern void (*const m68ki_op_handlers[])(void);
@@ -969,16 +970,18 @@ void m68k_set_cpu_type(unsigned cpu_type)
 M68KI_HOT int m68k_execute(int num_cycles)
 {
 	/* eat up any reset cycles */
+	int rc = 0;
 	if (RESET_CYCLES) {
-	    int rc = RESET_CYCLES;
+	    rc = RESET_CYCLES;
 	    RESET_CYCLES = 0;
-	    num_cycles -= rc;
-	    if (num_cycles <= 0)
+	    if (num_cycles - rc <= 0)
 		return rc;
 	}
 
-	/* Set our pool of clock cycles available */
-	SET_CYCLES(num_cycles);
+	/* Set our pool of clock cycles available. frank-neogeo: the reset's
+	   cycles counted as run (stock Musashi took them off the pool but not
+	   into the count: a run longer than they are lost them) */
+	SET_CYCLES(num_cycles - rc);
 	m68ki_initial_cycles = num_cycles;
 
 	/* See if interrupts came in */
@@ -1015,6 +1018,11 @@ M68KI_HOT int m68k_execute(int num_cycles)
 			}*/
 
 			/* Read an instruction and call its handler */
+			m68ki_insn_cycles = GET_CYCLES(); /* frank-neogeo: (m68k_cycles_run_insn) */
+#ifdef GEO_TRACE2
+			{ extern int geo_trace2_on; extern unsigned long geo_trace2_cyc; extern void geo_trace2(unsigned, unsigned long);
+			  if (geo_trace2_on) geo_trace2(REG_PC, geo_trace2_cyc + (unsigned)(m68ki_initial_cycles - GET_CYCLES())); }
+#endif
 			REG_IR = m68ki_read_imm_16();
 #if M68K_CONST_TABLES && !defined(GEO_OPCOUNT)
 			{
@@ -1056,6 +1064,15 @@ M68KI_HOT int m68k_execute(int num_cycles)
 int m68k_cycles_run(void)
 {
 	return m68ki_initial_cycles - GET_CYCLES();
+}
+
+/* frank-neogeo: the cycles run before the instruction now executing - where
+   an instruction-at-a-time loop has the rest of the machine when the
+   instruction touches it (the cycles a handler takes as it goes left out) */
+int m68ki_insn_cycles;
+int m68k_cycles_run_insn(void)
+{
+	return m68ki_initial_cycles - m68ki_insn_cycles;
 }
 
 int m68k_cycles_remaining(void)

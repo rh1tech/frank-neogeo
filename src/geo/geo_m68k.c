@@ -1388,12 +1388,30 @@ void m68k_fast_mirror(unsigned int a, unsigned int v, unsigned int size) {
 static inline void fast_check(unsigned address) { (void)address; }
 #endif
 
+#ifdef GEO_TRACE2
+#include <stdio.h>
+extern int geo_trace2_on;
+#endif
 // Musashi global memory access functions
 GEO_HOT unsigned m68k_read_memory_8(unsigned address) {
+#ifdef GEO_TRACE2
+    if (geo_trace2_on && address >= 0x300000 && address < 0x400000) {
+        const unsigned v = m68k_read_8_fn(address);
+        fprintf(stderr, "t2 rd8 %06x %02x\n", address, v);
+        return v;
+    }
+#endif
     return m68k_read_8_fn(address);
 }
 
 GEO_HOT unsigned m68k_read_memory_16(unsigned address) {
+#ifdef GEO_TRACE2
+    if (geo_trace2_on && address >= 0x300000 && address < 0x400000) {
+        const unsigned v = m68k_read_16_fn(address);
+        fprintf(stderr, "t2 rd16 %06x %04x\n", address, v);
+        return v;
+    }
+#endif
     return m68k_read_16_fn(address);
 }
 

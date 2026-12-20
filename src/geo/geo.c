@@ -44,6 +44,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "geo_vfs.h"
 #include "geo_ymfm.h"
 #include "geo_z80.h"
+#ifdef GEO_TRACE2
+#include <stdio.h>
+int geo_trace2_on; unsigned long geo_trace2_cyc;
+void geo_trace2(unsigned pc, unsigned long c) { fprintf(stderr, "t2 %06x %lu\n", pc, c); }
+#endif
 #include "m68k.h"   /* frank-neogeo: m68k_cycles_run (the event-driven run) */
 
 #define DIV_M68K 2
@@ -776,6 +781,9 @@ void geo_exec(void) {
         if (trace_n < 0) { trace_f = fopen(getenv("GEO_TRACE_FILE"), "w"); trace_n = atol(getenv("GEO_TRACE_N")); }
         const unsigned tpc = m68k_get_reg(NULL, M68K_REG_PC);
 #endif
+#ifdef GEO_TRACE2
+        geo_trace2_cyc = mcycs / DIV_M68K;
+#endif
         icycs = geo_m68k_run(1);
 #ifdef GEO_TRACE
         if (trace_n > 0) { fprintf(trace_f, "%06x %u %08x\n", tpc, icycs, m68k_get_reg(NULL, M68K_REG_D0)); if (--trace_n == 0) fclose(trace_f); }
@@ -814,6 +822,9 @@ void geo_exec(void) {
                     // Timer Interrupt Enabled
                     if (ngsys.irq2_ctrl & IRQ_TIMER_ENABLED)
                         geo_m68k_interrupt(irq_timer_level);
+#ifdef GEO_TRACE2
+                if (geo_trace2_on) fprintf(stderr, "t2 IRQ2 at %lu\n", geo_trace2_cyc);
+#endif
                 }
             }
         }
@@ -860,7 +871,7 @@ static uint32_t slice_mcycs;   /* mcycs at the slice's start */
 static unsigned in_slice;      /* a slice runs: the time is the 68000's (m68k_cycles_run) */
 static unsigned time_done;     /* of the slice's cycles, those given to the clock and the watchdog */
 
-static inline unsigned slice_cycs(void) { return in_slice ? (unsigned)m68k_cycles_run() : 0; }
+static inline unsigned slice_cycs(void) { return in_slice ? (unsigned)m68k_cycles_run_insn() : 0; }
 
 /* frank-neogeo: the Z80's idle loops skipped. A loop that comes back to its
  * start (the PC it jumped back to) in the same state as last time - all of
@@ -926,14 +937,19 @@ GEO_HOT static void z80_catch_up(uint32_t to) {
 
 /* the Z80 to where the 68000 is (before it writes the latch, reads the reply
  * or switches the Z80's ROM) */
-GEO_HOT void geo_sync_z80(void) { z80_catch_up(slice_mcycs + slice_cycs() * DIV_M68K); }
+GEO_HOT void geo_sync_z80(void) {
+#ifdef GEO_Z80EVT
+    fprintf(stderr, "sync to %u m %u z %u pc %06x\n", slice_mcycs + slice_cycs() * DIV_M68K, mcycs, zcycs, m68k_get_reg(NULL, M68K_REG_PPC));
+#endif
+    z80_catch_up(slice_mcycs + slice_cycs() * DIV_M68K);
+}
 
 /* the calendar's cycles not given to it yet: it is seen only through
  * REG_STATUS_A and written through REG_POUTPUT (both sync first), so it is
  * told at those and once a frame */
 static unsigned rtc_pending;
 
-static void rtc_flush(void) {
+GEO_HOT static void rtc_flush(void) {
     if (rtc_pending && (ngsys.sys == SYSTEM_MVS || ngsys.sys == SYSTEM_UNI))
         geo_rtc_sync(rtc_pending);
     rtc_pending = 0;
@@ -966,8 +982,15 @@ GEO_HOT static void irq2_advance(unsigned d) {
             if (--ngsys.irq2_counter == 0) {
                 if (ngsys.irq2_ctrl & IRQ_TIMER_RELOAD_COUNT0)
                     ngsys.irq2_counter += ngsys.irq2_reload;
-                if (ngsys.irq2_ctrl & IRQ_TIMER_ENABLED)
+                if (ngsys.irq2_ctrl & IRQ_TIMER_ENABLED) {
                     geo_m68k_interrupt(irq_timer_level);
+#ifdef GEO_TRACE2
+                    if (geo_trace2_on) fprintf(stderr, "t2 IRQ2 (event) slice from %lu ctr %u\n", geo_trace2_cyc, (unsigned)ngsys.irq2_counter);
+#endif
+                }
+#ifdef GEO_TRACE2
+                if (geo_trace2_on) fprintf(stderr, "t2 IRQ2 at %lu\n", geo_trace2_cyc);
+#endif
             }
         }
     }
@@ -983,11 +1006,20 @@ GEO_HOT void geo_sync_irq2(void) {
 
 GEO_HOT static unsigned next_slice(void) {
     unsigned n = geo_lspc_next_event();
+#ifdef GEO_TRACE2
+    if (geo_trace2_on) fprintf(stderr, "t2 slice at %lu lspc %u ctr %u frags %u ctrl %02x\n", (unsigned long)(mcycs / DIV_M68K), n, (unsigned)ngsys.irq2_counter, (unsigned)ngsys.irq2_frags, ngsys.irq2_ctrl);
+#endif
     /* the raster timer: it expires in the instruction that brings the
      * pixel clocks counted ((cycles + frags) / 2) to its counter */
     if (ngsys.irq2_counter && ngsys.irq2_counter < 0x40000000u) {
         const uint32_t t = 2 * ngsys.irq2_counter - ngsys.irq2_frags;
         if (t < n) n = t ? t : 1;
+    }
+    /* the watchdog: it resets the machine after the instruction that brings
+       its count to the limit (the BIOS lets it, in MVS mode) */
+    if (watchdog_enabled && ngsys.watchdog < watchdog_cycs) {
+        const uint32_t w = (watchdog_cycs - ngsys.watchdog + DIV_M68K - 1) / DIV_M68K;
+        if (w < n) n = w ? w : 1;
     }
     const uint32_t f = (MCYC_PER_FRAME - mcycs + DIV_M68K - 1) / DIV_M68K;
     return f < n ? f : n;
@@ -996,6 +1028,9 @@ GEO_HOT static unsigned next_slice(void) {
 GEO_HOT void geo_exec(void) {
     while (mcycs < MCYC_PER_FRAME) {
         slice_mcycs = mcycs;
+#ifdef GEO_TRACE2
+        geo_trace2_cyc = mcycs / DIV_M68K;
+#endif
         time_done = irq2_done = 0;
         in_slice = 1;
         icycs = geo_m68k_run(next_slice());
@@ -1003,15 +1038,35 @@ GEO_HOT void geo_exec(void) {
         mcycs += icycs * DIV_M68K;
 
         /* what the instruction-at-a-time loop does after each, for all of them */
+        unsigned upto = 0;   // the slice's cycles done so far (below)
+        if (watchdog_enabled && ngsys.watchdog + (icycs - time_done) * DIV_M68K >= watchdog_cycs) {
+            /* the watchdog resets the machine after the slice's last
+               instruction: what came before it first, then the reset, then
+               that instruction's cycles - the order of Geolith's own loop */
+            const unsigned pre = (unsigned)m68k_cycles_run_insn();
+            geo_watchdog_increment((pre - time_done) * DIV_M68K);
+            rtc_pending += pre - time_done;
+            rtc_flush();
+            irq2_advance(pre - irq2_done);
+            geo_lspc_run(pre);
+            z80_catch_up(slice_mcycs + pre * DIV_M68K);
+            time_done = irq2_done = upto = pre;
+        }
         {
             const unsigned d = icycs - time_done;
             geo_watchdog_increment(d * DIV_M68K);
+            /* the calendar each slice, not a frame's at once: its interval
+               timer (the MVS's) wraps once a step */
             rtc_pending += d;
+            rtc_flush();
         }
 
         irq2_advance(icycs - irq2_done);
 
-        geo_lspc_run(icycs);
+        geo_lspc_run(icycs - upto);
+#ifdef GEO_Z80_EACH_SLICE
+        z80_catch_up(mcycs);
+#endif
         /* frank-neogeo: the Z80 is run when the 68000 is about to see it or
            be seen by it (geo_sync_z80) and at the frame's end: nothing else
            reaches it, so it may run behind - and skip long idle stretches */

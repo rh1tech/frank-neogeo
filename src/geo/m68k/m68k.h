@@ -327,6 +327,7 @@ int m68k_execute(int num_cycles);
  * that requires immediate processing by another CPU.
  */
 int m68k_cycles_run(void);              /* Number of cycles run so far */
+int m68k_cycles_run_insn(void);         /* frank-neogeo: those before the current instruction */
 int m68k_cycles_remaining(void);        /* Number of cycles left */
 void m68k_modify_timeslice(int cycles); /* Modify cycles left */
 void m68k_end_timeslice(void);          /* End timeslice now */

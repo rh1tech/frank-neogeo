@@ -41,6 +41,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "z80/z80.h"
 
 z80 z80ctx; // frank-neogeo: seen by geo.c (geo_z80_pc)
+#ifdef GEO_Z80EVT
+unsigned long geo_z80_total;
+#include <stdio.h>
+#define Z80EVT(...) fprintf(stderr, "z80evt %lu pc %04x " , geo_z80_total, z80ctx.pc), fprintf(stderr, __VA_ARGS__)
+#else
+#define Z80EVT(...) ((void)0)
+#endif
+
 
 static romdata_t *romdata = NULL;
 uint8_t *mrom = NULL; // frank-neogeo: these three seen by z80.c (geo_z80_mem.h)
@@ -166,9 +174,13 @@ GEO_HOT static uint8_t geo_z80_port_rd(z80 *userdata, uint16_t port) {
     switch (port & 0xff) {
         case 0x00: {
             // Acknowledge NMI - to implement
+            Z80EVT("rd code %02x\n", ngsys.sound_code);
             return ngsys.sound_code;
         }
         case 0x04: case 0x05: case 0x06: case 0x07: {
+#ifdef GEO_Z80EVT
+            { const uint8_t v = ym2610_read(port); if (geo_z80_total > 25472000 && geo_z80_total < 25523300) Z80EVT("rd ym %u %02x\n", port & 3, v); return v; }
+#endif
             return ym2610_read(port);
         }
         case 0x08: {
@@ -284,6 +296,11 @@ void geo_z80_init(void) {
 unsigned long geo_z80hist[65536];
 #endif
 GEO_HOT int geo_z80_run(unsigned cycs) {
+#ifdef GEO_Z80EVT
+    { const unsigned pc0 = z80ctx.pc; int c = busreq ? 1 : (cycs == 1 ? (int)z80_step(&z80ctx) : (int)z80_step_n(&z80ctx, cycs));
+      if (geo_z80_total > 25472690 && geo_z80_total < 25523300) fprintf(stderr, "z80tr %lu %04x %d %d a%02x f%02x hl%04x\n", geo_z80_total, pc0, c, busreq, z80ctx.a, z80ctx.f, (z80ctx.h << 8) | z80ctx.l);
+      geo_z80_total += c; return c; }
+#endif
     if (busreq)
         return 1;
     if (cycs == 1) // frank-neogeo: an instruction (geo.c's catch-up), straight
@@ -303,6 +320,7 @@ void geo_z80_busreq(unsigned b) {
 // Pulse the Z80 NMI line
 void geo_z80_nmi(void) {
     geo_z80_touched = 1;
+    Z80EVT("nmi code %02x en %d\n", ngsys.sound_code, nmi_enabled);
     if (nmi_enabled)
         z80_pulse_nmi(&z80ctx);
 }
@@ -310,12 +328,14 @@ void geo_z80_nmi(void) {
 // Assert the Z80 IRQ line
 void geo_z80_assert_irq(unsigned l) {
     geo_z80_touched = 1;
+    Z80EVT("irq on\n");
     z80_assert_irq(&z80ctx, l & 0xff);
 }
 
 // Clear the Z80 IRQ line
 void geo_z80_clear_irq(void) {
     geo_z80_touched = 1;
+    Z80EVT("irq off\n");
     z80_clr_irq(&z80ctx);
 }
 
@@ -334,6 +354,7 @@ void geo_z80_clear_reset(void) {
 }
 
 void geo_z80_set_mrom(unsigned m) {
+    Z80EVT("mrom %u\n", m);
     mrom = m ? romdata->m : romdata->sm;
 }
 

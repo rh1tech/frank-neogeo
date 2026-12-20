@@ -85,7 +85,14 @@ unsigned geo_ymfm_log_lost(void) { return ymlog_lost; }
 #endif
 
 /* frank-neogeo: the Z80's writes to the chip (geo_z80.c) */
+#ifdef GEO_Z80EVT
+#include <stdio.h>
+extern unsigned long geo_z80_total;
+#endif
 void geo_ymfm_write(uint32_t offset, uint8_t data) {
+#ifdef GEO_Z80EVT
+    fprintf(stderr, "z80evt %lu ymw %u %02x\n", geo_z80_total, offset, data);
+#endif
 #ifdef GEO_YM_SPLIT
     ymlog_put(GEO_YMLOG_ENTRY(samples, GEO_YMLOG_WRITE, offset, data));
 #endif

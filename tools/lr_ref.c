@@ -72,7 +72,7 @@ static bool env(unsigned cmd, void *data) {
     case ENV_GET_VARIABLE: {
         struct retro_variable *v = data;
         v->value = !strcmp(v->key, "geolith_system_type") ? (getenv("LR_SYS") ? getenv("LR_SYS") : "uni")
-                 : !strcmp(v->key, "geolith_unibios_hw")  ? "aes"
+                 : !strcmp(v->key, "geolith_unibios_hw")  ? "mvs"
                  : !strcmp(v->key, "geolith_palette")     ? "resnet"   /* no default: black */
                  : !strcmp(v->key, "geolith_memcard")     ? "off"      /* as frank-neogeo's (none in the slot) */
                  : !strcmp(v->key, "geolith_region")      ? "us" : NULL;

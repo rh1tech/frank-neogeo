@@ -1441,6 +1441,9 @@ static inline void geo_lspc_aa(void) {
 
 /* all that goes into the line being drawn (0: not known, to be drawn) */
 GEO_HOT static uint32_t line_hash(void) {
+#ifdef GEO_NO_LINESKIP
+    return 0;
+#endif
     uint32_t h = sh[lbactive];
     if (!h)
         return 0;
