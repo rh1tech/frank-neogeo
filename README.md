@@ -91,7 +91,7 @@ and the same sound.
    CMC-encrypted later ones, The King of Fighters '99 and up, Metal Slug 3
    and up) or TerraOnion's NeoBuilder:
    ```
-   cc -O2 -Isrc/ng -Isrc/ng_host -Ithird_party/miniz -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES \
+   cc -O2 -Itools -Isrc/ng -Isrc/ng_host -Ithird_party/miniz -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES \
       tools/mame2neo.c src/ng_host/ngmame.c src/ng_host/ngo.c third_party/miniz/miniz.c -o mame2neo
    ./mame2neo mslug.zip "Metal Slug (mslug).neo"
    ```
