@@ -46,6 +46,10 @@ void neo_video_set_ui(bool on);
 /* after neo_video_set_ui(false), once the game's arena is back in place
  * (neo_arena_game_in): the PIO build's picture tables live there */
 void neo_video_game_ready(void);
+/* core 1 waiting in SRAM, its interrupts on, so the PIO picture goes on
+ * while core 0 writes the flash (FRANK_FLASH_CORE1_IDLE); false: not here
+ * (the HSTX build, or core 1 did not answer): lock it out instead */
+bool neo_video_core1_park(bool on);
 bool neo_video_ui(void);
 void neo_video_set_ui_palette(const uint8_t (*rgb)[3]);
 void neo_video_wait_vblank(void);

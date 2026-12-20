@@ -479,9 +479,38 @@ void neo_video_init(void) {
 static void (*core1_idle)(void);
 
 #if NEO_VIDEO_PIO
+static volatile bool park_req, park_ack;
+
 static void __not_in_flash_func(pio_idle)(void) {
+    if (park_req) {   /* (nothing of flash or PSRAM here: only the line IRQ runs, from SRAM) */
+        park_ack = true;
+        while (park_req) tight_loop_contents();
+        park_ack = false;
+    }
     scan_step();
     core1_idle();
+}
+
+bool neo_video_core1_park(bool on) {
+    if (!on) {
+        park_req = false;
+        while (park_ack) tight_loop_contents();
+        return true;
+    }
+    park_req = true;
+    const uint32_t t0 = time_us_32();
+    while (!park_ack)
+        if (time_us_32() - t0 > 200000u) {
+            park_req = false;
+            while (park_ack) tight_loop_contents();
+            return false;
+        }
+    return true;
+}
+#else
+bool neo_video_core1_park(bool on) {
+    (void)on;
+    return false;
 }
 #endif
 

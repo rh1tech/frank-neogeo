@@ -311,6 +311,27 @@ static bool cart_have(const cart_header_t *want) {
 
 static frank_flash_result_t flash_ok(frank_flash_result_t e) { return e == FRANK_FLASH_UNCHANGED ? FRANK_FLASH_OK : e; }
 
+/* the writing's screen: the game's name, the megabytes, a bar (in the
+ * screen's own colours: the PIO build's palette is staged before core 1
+ * parks, and stays) */
+#define BAR_W 200
+#define BAR_Y 132
+static void cart_progress(const char *name, uint32_t done, uint32_t total, bool whole) {
+    char line[40];
+    snprintf(line, sizeof line, "Into flash: %lu of %lu MB", (unsigned long)(done >> 20),
+             (unsigned long)((total + 0xfffffu) >> 20));
+    if (whole) screen(name, line);
+    else neo_video_text(-1, 14, line, FG, BG);
+    uint16_t *fb = neo_video_fb();
+    const int x0 = (NEO_W - BAR_W) / 2, fill = total ? (int)((uint64_t)done * (BAR_W - 4) / total) : 0;
+    for (int y = 0; y < 10; y++)
+        for (int x = 0; x < BAR_W; x++) {
+            const bool edge = y == 0 || y == 9 || x == 0 || x == BAR_W - 1;
+            const bool in = y >= 2 && y <= 7 && x >= 2 && x - 2 < fill;
+            fb[(BAR_Y + y) * NEO_W + x0 + x] = edge ? NEO_RGB(160, 160, 200) : in ? FG : BG;
+        }
+}
+
 /* parts of the .neo into flash, one after another from the data's start:
  * n of them, each `len[i]` bytes from `at[i]` in f, packed as sprites if
  * `pack[i]`; then the header */
@@ -323,22 +344,22 @@ static bool cart_write(FIL *f, int n, const uint32_t *at, const uint32_t *len, c
     for (int i = 0; i < n; i++) total += (len[i] + PG - 1) & ~(PG - 1);
     printf("flash: %s, %lu KB at 0x%08lx\n", name, (unsigned long)(total / 1024),
            (unsigned long)(XIP_BASE + base + BLK));
-    frank_flash_result_t e = flash_ok(frank_flash_erase(base, BLK, FRANK_FLASH_CORE1_LOCKOUT));
+    /* the PIO build: core 1 parked in SRAM, so its line IRQ keeps the
+     * picture (locked out, it has none); the screen's palette staged first */
+    cart_progress(name, 0, total, true);
+    for (int k = 0; k < 4; k++) neo_video_wait_vblank();
+    const frank_flash_mode_t mode = neo_video_core1_park(true) ? FRANK_FLASH_CORE1_IDLE : FRANK_FLASH_CORE1_LOCKOUT;
+    frank_flash_result_t e = flash_ok(frank_flash_erase(base, BLK, mode));
     bool ok = e == FRANK_FLASH_OK;
-    char line[40];
     uint32_t to = base + BLK, done = 0;
     for (int i = 0; ok && i < n; i++) {
         ok = f_lseek(f, at[i]) == FR_OK;
         for (uint32_t o = 0; ok && o < len[i]; o += PG, to += PG, done += PG) {
             if (((to - base) & (BLK - 1)) == 0) {
-                e = flash_ok(frank_flash_erase(to, BLK, FRANK_FLASH_CORE1_LOCKOUT));
+                e = flash_ok(frank_flash_erase(to, BLK, mode));
                 ok = e == FRANK_FLASH_OK;
                 frank_watchdog_feed();
-                if ((done & 0xfffffu) == 0) {
-                    snprintf(line, sizeof line, "Into flash: %lu of %lu MB", (unsigned long)(done >> 20),
-                             (unsigned long)((total + 0xfffffu) >> 20));
-                    screen(name, line);
-                }
+                cart_progress(name, done, total, false);
             }
             const uint32_t k = len[i] - o < PG ? len[i] - o : PG;
             UINT br = 0;
@@ -351,16 +372,18 @@ static bool cart_write(FIL *f, int n, const uint32_t *at, const uint32_t *len, c
                     const uint8_t t = buf[j];
                     buf[j] = buf[j + 1], buf[j + 1] = t;
                 }
-            e = flash_ok(frank_flash_program(to, buf, PG, FRANK_FLASH_CORE1_LOCKOUT));
+            e = flash_ok(frank_flash_program(to, buf, PG, mode));
             ok = e == FRANK_FLASH_OK;
         }
     }
     if (ok) {
         memset(buf, 0xff, PG);
         memcpy(buf, h, sizeof *h);
-        e = flash_ok(frank_flash_program(base, buf, FRANK_FLASH_PAGE_SIZE, FRANK_FLASH_CORE1_LOCKOUT));
+        e = flash_ok(frank_flash_program(base, buf, FRANK_FLASH_PAGE_SIZE, mode));
         ok = e == FRANK_FLASH_OK;
     }
+    cart_progress(name, total, total, false);
+    neo_video_core1_park(false);
     free(buf);
     if (e != FRANK_FLASH_OK) printf("flash: %s\n", frank_flash_result_text(e));
     xip_cache_invalidate_range(base, BLK + total);
