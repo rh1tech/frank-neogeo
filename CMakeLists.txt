@@ -1,10 +1,10 @@
 # frank-neogeo — the SNK Neo-Geo (AES, the UniBIOS) for RP2350 boards with PSRAM, on frank-sdk
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# ./build.sh BOARD   (BOARD: M2; FRANK_SDK may point at another frank-sdk)
+# ./build.sh BOARD   (BOARD: M2 Z0; FRANK_SDK may point at another frank-sdk)
 cmake_minimum_required(VERSION 3.19)
 
-set(FRANK_BOARD "M2" CACHE STRING "Board: M2")
+set(FRANK_BOARD "M2" CACHE STRING "Board: M2 Z0")
 if(NOT FRANK_SDK)
     set(FRANK_SDK ${CMAKE_CURRENT_LIST_DIR}/frank-sdk)
 endif()
@@ -25,10 +25,14 @@ add_compile_definitions(FRANK_HDMI_AUDIO_RING=2048)
 # no PS/2 mouse: on M2 its pins, GPIO 0/1, are the UART console's
 add_compile_definitions(FRANK_INPUT_NO_MOUSE=1)
 
-# PIO HDMI (./build.sh M2 -pio): frank-sdk's hdmi_pio, as frank-genesis's
-# PIO build. It shows 320x240 rows of colour numbers on one palette a frame
-# (neo_video.c makes them of the game's rows) and the menus' 640x480.
-if(FRANK_HDMI_BACKEND STREQUAL "pio")
+# PIO HDMI: frank-sdk's hdmi_pio, as frank-genesis's PIO build, on a board
+# whose HDMI is PIO's (Z0: GPIO32-39) or on an HSTX board when asked
+# (./build.sh M2 -pio). It shows 320x240 rows of colour numbers on one palette
+# a frame (neo_video.c makes them of the game's rows) and the menus' 640x480.
+if(FRANK_BOARD_VIDEO_BACKEND STREQUAL "pio")
+    add_compile_definitions(NEO_VIDEO_PIO=1)
+    set(NEO_FW_NAME frank-neogeo)
+elseif(FRANK_HDMI_BACKEND STREQUAL "pio")
     add_compile_definitions(NEO_VIDEO_PIO=1)
     set(NEO_FW_NAME frank-neogeo-pio)
 else()

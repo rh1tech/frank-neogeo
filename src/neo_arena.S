@@ -24,7 +24,7 @@
 #endif
     .section .bss.neo_arena, "aw", %nobits
     .balign 8
-    .global neo_arena, neo_fb, geo_m68k_ram, lspc, palette_normal, m68k_dc, neo_arena_end
+    .global neo_arena, neo_fb, geo_m68k_ram, lspc, palette_normal, m68k_dc, neo_arena_used, neo_arena_end
 neo_arena:
 neo_fb:          .space 304 * 224 * 2      /* neo_video.h NEO_W x NEO_H, BGR555 */
 geo_m68k_ram:    .space 0x10000            /* geo_m68k.c's work RAM */

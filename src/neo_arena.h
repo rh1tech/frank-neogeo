@@ -22,6 +22,12 @@
 extern uint8_t neo_arena[], neo_arena_end[];
 #define NEO_ARENA_BYTES ((uint32_t)(neo_arena_end - neo_arena))
 
+/* SRAM for the game's own tables from the arena's bytes past its blocks
+ * (the PIO build's: those the menus' 640x480 mode lends hdmi_pio), put
+ * aside and back with them around a menu; NULL: none left. Only before the
+ * game runs and while it does: the menus overwrite it. */
+void *neo_arena_spare(uint32_t n);
+
 /* the game's memory in the arena to dst (NEO_ARENA_BYTES of PSRAM) or, dst
  * NULL, to the card, and back, around a menu; false: it could not */
 bool neo_arena_game_out(uint8_t *dst);

@@ -480,6 +480,12 @@ static int game_mode;
 static plan_t game_pl;
 static char game_path[96];
 
+/* the cache's tables: the arena's spare bytes first (the PIO build's), then the heap */
+static void *cp_sram(size_t n) {
+    void *p = neo_arena_spare((uint32_t)n);
+    return p ? p : frank_sram_malloc(n);
+}
+
 static bool cp_setup(void) {
     const plan_t pl = game_pl;
     const char *path = game_path;
@@ -490,10 +496,10 @@ static bool cp_setup(void) {
         cp_slots = (unsigned)(left / CPAGE);
         if (cp_slots > 0xfff0u) cp_slots = 0xfff0u;
         cp_cache = frank_psram_malloc((size_t)cp_slots * CPAGE);
-        cp_tab = frank_sram_malloc((pages - fpages) * sizeof *cp_tab + 2);
-        cp_owner = frank_sram_malloc(cp_slots * sizeof *cp_owner);
-        cp_ref = frank_sram_malloc(cp_slots);
-        cp_job = frank_sram_malloc(cp_slots * sizeof *cp_job);
+        cp_tab = cp_sram((pages - fpages) * sizeof *cp_tab + 2);
+        cp_owner = cp_sram(cp_slots * sizeof *cp_owner);
+        cp_ref = cp_sram(cp_slots);
+        cp_job = cp_sram(cp_slots * sizeof *cp_job);
         if (!cp_cache || !cp_tab || !cp_owner || !cp_ref || !cp_job || f_open(&cp_file, path, FA_READ) != FR_OK) {
             printf("run: %s: no room for its sprites' cache\n", path);
             return false;

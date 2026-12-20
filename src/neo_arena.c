@@ -26,6 +26,16 @@ _Static_assert(NEO_W * NEO_H * 2 == 304 * 224 * 2, "neo_arena.S: the picture's s
 static uint8_t *aside;   /* PSRAM, or NULL: the card */
 static bool out;
 
+extern uint8_t neo_arena_used[];
+
+void *neo_arena_spare(uint32_t n) {
+    static uint8_t *next = neo_arena_used;
+    uint8_t *p = (uint8_t *)(((uintptr_t)next + 3) & ~(uintptr_t)3);
+    if (p + n > neo_arena_end) return NULL;
+    next = p + n;
+    return p;
+}
+
 bool neo_arena_game_out(uint8_t *dst) {
     if (out) return true;
     aside = dst;
