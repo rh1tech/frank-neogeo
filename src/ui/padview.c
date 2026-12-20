@@ -2,8 +2,8 @@
  * frank-neogeo — the button mapping (see padview.h)
  *
  *   title    52..99    CONTROLS, the device tabs
- *   pad      24..383   the Genesis pad, lit where pressed, the chosen button ringed
- *   list     408..623  the mapping: Genesis button, then the device's input
+ *   pad      24..383   the Neo Geo pad, lit where pressed, the chosen button ringed
+ *   list     408..623  the mapping: Neo Geo button, then the device's input
  *   footer   428..479
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>

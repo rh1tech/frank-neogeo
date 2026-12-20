@@ -8,6 +8,7 @@
  */
 #include <string.h>
 
+#include "app/settings.h"
 #include "frank/audio.h"
 #include "frank/input.h"
 #include "frank/platform.h"
@@ -126,9 +127,9 @@ uint32_t ui_hal_buttons(void) {
     return b | k;
 }
 
+/* (the console's presses: the first NES port's, as frank-genesis's) */
 uint32_t ui_hal_pad_raw(int dev, int port) {
-    (void)dev;
-    return port >= 0 ? frank_input_pad(port) : frank_input_pad(0) | frank_input_pad(1);
+    return neo_input_raw(dev, port) | (dev == DEV_PAD && port == 0 ? neo_input_injected() & 0xffffu : 0);
 }
 
 bool ui_hal_key_held(uint8_t key) { return frank_input_key_held(key); }

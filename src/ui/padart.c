@@ -1,5 +1,5 @@
 /*
- * frank-neogeo — the Genesis pad, drawn (see padart.h)
+ * frank-neogeo — the Neo Geo pad, drawn (see padart.h)
  *
  * The scene is a list of shapes, back to front. A pixel takes the frontmost
  * shape that covers it; at a shape's edge (partly covered) one of its
@@ -12,8 +12,9 @@
  *   PILL   a rubber button: lighter at the top
  *   CROSS  the D-pad: raised, a dimple in the middle, an arrow on each arm
  *
- * The shell is the 3-button pad's kidney: two discs and the box between
- * them as one shape.
+ * The shell is the CD pad's dog bone: two discs and the box between them
+ * as one shape. The four coloured buttons' materials have half the levels
+ * (8 entries: 2 edge, 6 shading), so that all fit the 112 art entries.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -25,7 +26,8 @@
 #include "app/settings.h"
 #include "ui_core.h"
 
-enum { M_SHELL, M_FACE, M_WELL, M_DPAD, M_RUBBER, M_BUTTON, M_LIT, M_COUNT };
+enum { M_SHELL, M_WELL, M_DPAD, M_RUBBER, M_LIT, M_RED, M_YELLOW, M_GREEN, M_BLUE, M_COUNT };
+#define M_FULL M_RED   /* the materials before it have 16 entries, the rest 8 */
 enum { S_PLATE_UP, S_PLATE_DOWN, S_BAR, S_SHELL, S_FACE, S_DOME, S_PILL, S_CROSS };
 
 typedef struct {
@@ -42,16 +44,20 @@ typedef struct {
 #define SR 78.0f
 #define DCX 92.0f    /* the D-pad's centre */
 #define DCY 92.0f
-#define AX 232.0f    /* A, B and C, rising to the right */
-#define AY 122.0f
-#define BX 268.0f
-#define BY 106.0f
-#define CX 304.0f
+#define AX 242.0f    /* A, B, C and D: rising to the right, then level */
+#define AY 118.0f
+#define BX 272.0f
+#define BY 100.0f
+#define CX 303.0f
 #define CY 90.0f
-#define TDX (-8.0f)  /* the turbo buttons: above each, a little left */
-#define TDY (-42.0f)
-#define STX 186.0f   /* START */
-#define STY 116.0f
+#define DX 335.0f
+#define DY 92.0f
+#define BR 13.0f     /* their radius */
+#define SEX 156.0f   /* SELECT */
+#define STX 206.0f   /* START */
+#define STY 118.0f
+#define COX 186.0f   /* COIN */
+#define COY 80.0f
 
 static const prim_t scene[] = {
     {3, S_SHELL, M_SHELL, -1, 186, SCY, 94, 60, 24},
@@ -59,41 +65,52 @@ static const prim_t scene[] = {
     /* the D-pad in its round well */
     {1, S_PLATE_DOWN, M_WELL, -1, DCX, DCY, 50, 0, 0},
     {2, S_CROSS, M_DPAD, -1, DCX, DCY, 35, 14, 2},
-    /* START in its well */
-    {0, S_PLATE_DOWN, M_WELL, -1, STX, STY, 22, 10, 10},
-    {0, S_PILL, M_RUBBER, MAP_START, STX, STY, 15, 6, 6},
-    /* A, B and C in their wells; the turbo buttons above them */
-    {1, S_PLATE_DOWN, M_WELL, -1, AX, AY, 19, 0, 0},
-    {1, S_PLATE_DOWN, M_WELL, -1, BX, BY, 19, 0, 0},
-    {1, S_PLATE_DOWN, M_WELL, -1, CX, CY, 19, 0, 0},
-    {1, S_DOME, M_BUTTON, MAP_A, AX, AY, 15.5f, 0, 0},
-    {1, S_DOME, M_BUTTON, MAP_B, BX, BY, 15.5f, 0, 0},
-    {1, S_DOME, M_BUTTON, MAP_C, CX, CY, 15.5f, 0, 0},
-    {1, S_PLATE_DOWN, M_WELL, -1, AX + TDX, AY + TDY, 12, 0, 0},
-    {1, S_PLATE_DOWN, M_WELL, -1, BX + TDX, BY + TDY, 12, 0, 0},
-    {1, S_PLATE_DOWN, M_WELL, -1, CX + TDX, CY + TDY, 12, 0, 0},
-    {1, S_DOME, M_BUTTON, MAP_TURBO_A, AX + TDX, AY + TDY, 9, 0, 0},
-    {1, S_DOME, M_BUTTON, MAP_TURBO_B, BX + TDX, BY + TDY, 9, 0, 0},
-    {1, S_DOME, M_BUTTON, MAP_TURBO_C, CX + TDX, CY + TDY, 9, 0, 0},
+    /* SELECT, START and COIN in their wells */
+    {0, S_PLATE_DOWN, M_WELL, -1, SEX, STY, 18, 9, 9},
+    {0, S_PLATE_DOWN, M_WELL, -1, STX, STY, 18, 9, 9},
+    {0, S_PLATE_DOWN, M_WELL, -1, COX, COY, 18, 9, 9},
+    {0, S_PILL, M_RUBBER, MAP_SELECT, SEX, STY, 13, 5.5f, 5.5f},
+    {0, S_PILL, M_RUBBER, MAP_START, STX, STY, 13, 5.5f, 5.5f},
+    {0, S_PILL, M_RUBBER, MAP_COIN, COX, COY, 13, 5.5f, 5.5f},
+    /* A, B, C and D in their wells */
+    {1, S_PLATE_DOWN, M_WELL, -1, AX, AY, BR + 3.5f, 0, 0},
+    {1, S_PLATE_DOWN, M_WELL, -1, BX, BY, BR + 3.5f, 0, 0},
+    {1, S_PLATE_DOWN, M_WELL, -1, CX, CY, BR + 3.5f, 0, 0},
+    {1, S_PLATE_DOWN, M_WELL, -1, DX, DY, BR + 3.5f, 0, 0},
+    {1, S_DOME, M_RED, MAP_A, AX, AY, BR, 0, 0},
+    {1, S_DOME, M_YELLOW, MAP_B, BX, BY, BR, 0, 0},
+    {1, S_DOME, M_GREEN, MAP_C, CX, CY, BR, 0, 0},
+    {1, S_DOME, M_BLUE, MAP_D, DX, DY, BR, 0, 0},
 };
 #define N_PRIMS (int)(sizeof scene / sizeof scene[0])
 
 /* ---- the palette ---- */
 
+/* the palette entry of a material's level (0..3 its edge, 4..15 shading) */
+static uint8_t entry(int mat, int lev) {
+    return (uint8_t)(mat < M_FULL ? ART_BASE + mat * 16 + lev : ART_BASE + M_FULL * 16 + (mat - M_FULL) * 8 + lev / 2);
+}
+
 void padart_palette(void) {
     static const struct { uint32_t under, dark, light; } m[M_COUNT] = {
         {RGB_PAGE, 0x101013U, 0x4C4D55U},   /* the black shell */
-        {0x26272CU, 0x1F1F21U, 0x4A4A4EU},  /* face (unused) */
         {0x26272CU, 0x060607U, 0x2C2D33U},  /* wells, on the shell */
         {0x141417U, 0x1A1A1EU, 0x6A6B74U},  /* the D-pad, in its well */
-        {0x141417U, 0x3A3B42U, 0x9A9CA6U},  /* START, in its well */
-        {0x141417U, 0x22232AU, 0x9496A2U},  /* the buttons */
-        {0x141417U, 0xA06C00U, 0xFFF2A8U},  /* lit: pressed, and the chosen one's outline */
+        {0x141417U, 0x3A3B42U, 0x9A9CA6U},  /* SELECT, START, COIN, in their wells */
+        {0x141417U, 0xA06C00U, 0xFFF2A8U},  /* lit: pressed */
+        {0x141417U, 0x5A0A0EU, 0xFF8A86U},  /* A: red */
+        {0x141417U, 0x6A4E00U, 0xFFF0A0U},  /* B: yellow */
+        {0x141417U, 0x0C4A1CU, 0x9AF0AAU},  /* C: green */
+        {0x141417U, 0x0A2660U, 0x9AC4FFU},  /* D: blue */
     };
     for (int k = 0; k < M_COUNT; k++) {
         uint32_t mid = pal_mix(m[k].dark, m[k].light, 128);
-        for (int i = 0; i < 4; i++) pal_set(ART_BASE + k * 16 + i, pal_mix(m[k].under, mid, (i + 1) * 256 / 5));
-        for (int i = 0; i < 12; i++) pal_set(ART_BASE + k * 16 + 4 + i, pal_mix(m[k].dark, m[k].light, i * 256 / 11));
+        for (int lev = 0; lev < 16; lev++) {   /* (the 8-entry materials: every second level) */
+            if (k >= M_FULL && (lev & 1)) continue;
+            uint32_t c = lev < 4 ? pal_mix(m[k].under, mid, (lev + 1) * 256 / 5)
+                                 : pal_mix(m[k].dark, m[k].light, (lev - 4) * 256 / 11);
+            pal_set(entry(k, lev), c);
+        }
     }
 }
 
@@ -260,7 +277,7 @@ void padart_render(uint8_t *buf, uint32_t lit, int x0, int y0, int w, int h) {
                 } else {
                     lev = 4 + shade(p, x, y, d, lit, &mat);
                 }
-                out = (uint8_t)(ART_BASE + mat * 16 + lev);
+                out = entry(mat, lev);
                 break;
             }
             buf[py * PADART_W + px] = out;
@@ -270,13 +287,13 @@ void padart_render(uint8_t *buf, uint32_t lit, int x0, int y0, int w, int h) {
 void padart_rect(int target, int *x, int *y, int *w, int *h) {
     float cx, cy, hx, hy;
     switch (target) {
-    case MAP_A: cx = AX, cy = AY, hx = hy = 28; break;
-    case MAP_B: cx = BX, cy = BY, hx = hy = 28; break;
-    case MAP_C: cx = CX, cy = CY, hx = hy = 28; break;
-    case MAP_TURBO_A: cx = AX + TDX, cy = AY + TDY, hx = hy = 21; break;
-    case MAP_TURBO_B: cx = BX + TDX, cy = BY + TDY, hx = hy = 21; break;
-    case MAP_TURBO_C: cx = CX + TDX, cy = CY + TDY, hx = hy = 21; break;
-    case MAP_START: cx = STX, cy = STY, hx = 27, hy = 18; break;
+    case MAP_A: cx = AX, cy = AY, hx = hy = 25; break;
+    case MAP_B: cx = BX, cy = BY, hx = hy = 25; break;
+    case MAP_C: cx = CX, cy = CY, hx = hy = 25; break;
+    case MAP_D: cx = DX, cy = DY, hx = hy = 25; break;
+    case MAP_SELECT: cx = SEX, cy = STY, hx = 25, hy = 17; break;
+    case MAP_START: cx = STX, cy = STY, hx = 25, hy = 17; break;
+    case MAP_COIN: cx = COX, cy = COY, hx = 25, hy = 17; break;
     default: cx = DCX, cy = DCY, hx = hy = 47; break;   /* the D-pad, whole */
     }
     *x = (int)(cx - hx), *y = (int)(cy - hy), *w = (int)(2 * hx) + 2, *h = (int)(2 * hy) + 2;
@@ -286,10 +303,12 @@ void padart_labels(int ox, int oy) {
     static const uint8_t blue[PIX_H] = {C_ACCENT, C_ACCENT, C_ACCENT, C_ACCENT, C_ACCENT, C_ACCENT, C_ACCENT};
     static const uint8_t grey[PIX_H] = {C_GREY_MID, C_GREY_MID, C_GREY_MID, C_GREY_MID, C_GREY_MID, C_GREY_MID,
                                         C_GREY_MID};
-    pix_draw_center(ox + 186, oy + 52, "GENESIS", 2, 0, blue, -1);
-    pix_draw_center(ox + (int)STX, oy + (int)STY + 15, "START", 1, 0, grey, -1);
-    pix_draw_center(ox + (int)AX, oy + (int)AY + 21, "A", 1, 0, grey, -1);
-    pix_draw_center(ox + (int)BX, oy + (int)BY + 21, "B", 1, 0, grey, -1);
-    pix_draw_center(ox + (int)CX, oy + (int)CY + 21, "C", 1, 0, grey, -1);
-    pix_draw_center(ox + (int)(CX + TDX) + 26, oy + (int)(CY + TDY) - 3, "TURBO", 1, 0, grey, -1);
+    pix_draw_center(ox + 186, oy + 44, "NEO-GEO", 2, 0, blue, -1);
+    pix_draw_center(ox + (int)COX, oy + (int)COY + 14, "COIN", 1, 0, grey, -1);
+    pix_draw_center(ox + (int)SEX, oy + (int)STY + 14, "SELECT", 1, 0, grey, -1);
+    pix_draw_center(ox + (int)STX, oy + (int)STY + 14, "START", 1, 0, grey, -1);
+    pix_draw_center(ox + (int)AX, oy + (int)AY + 19, "A", 1, 0, grey, -1);
+    pix_draw_center(ox + (int)BX, oy + (int)BY + 19, "B", 1, 0, grey, -1);
+    pix_draw_center(ox + (int)CX, oy + (int)CY + 19, "C", 1, 0, grey, -1);
+    pix_draw_center(ox + (int)DX, oy + (int)DY + 19, "D", 1, 0, grey, -1);
 }

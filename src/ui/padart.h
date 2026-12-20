@@ -1,8 +1,8 @@
 /*
- * frank-neogeo — the Genesis pad, drawn: a shaded picture made of shapes
+ * frank-neogeo — the Neo Geo pad, drawn: a shaded picture made of shapes
  * (signed distances), lit from the top left, in the art entries of the
- * palette (seven materials of 16 levels). The turbo buttons sit above A, B
- * and C, where the 6-button pad has X, Y and Z.
+ * palette (five materials of 16 levels, the four buttons' colours of 8).
+ * The coin slot, which no pad has, sits above Select and Start.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -24,6 +24,6 @@ void padart_render(uint8_t *buf, uint32_t lit, int x, int y, int w, int h);
 float padart_glow_alpha(int sel, int px, int py, float k);
 /* the rectangle a MAP_* button takes, its glow included */
 void padart_rect(int target, int *x, int *y, int *w, int *h);
-/* the labels (GENESIS, START, A, B, C, TURBO): flat, drawn over the picture at
+/* the labels (NEO-GEO, COIN, SELECT, START, A, B, C, D): flat, drawn over the picture at
  * ox, oy on the current gfx target */
 void padart_labels(int ox, int oy);

@@ -2,11 +2,9 @@
  * frank-neogeo — pads and keyboard to the Neo-Geo's inputs (NG_IN_*, ng.h)
  * (neo_input.c).
  *
- * Pads (NES/SNES ports, USB), by position as frank-sdk gives them: A on the
- * left button (WEST), B the bottom (SOUTH), C the top (NORTH), D the right
- * (EAST) - pico-neogeo's layout; Start, Select. The keyboard: the arrows,
- * Z X C V or A S D F for A B C D, Enter Start, Shift or Tab Select, 5 the
- * coin (the MVS), for player 1; player 2 on the second pad.
+ * Each input (the NES/SNES ports, the USB pads, the keyboards) plays as the
+ * player g_set.player gives it, through its kind's mapping (g_set.map,
+ * settings.c's defaults). The console's presses are player 1's, fixed.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -59,5 +57,8 @@
 void neo_input_init(void);
 /* the frame's inputs: NG_IN_* of both players (frank_input_poll first) */
 uint32_t neo_input_frame(void);
+/* a device's raw pad bits (DEV_PAD: an NES/SNES port; DEV_USB: a USB pad,
+ * -1 every one) */
+uint32_t neo_input_raw(int dev, int port);
 /* the console's presses (~C k NAME~), as frank-sdk pad bits */
 uint32_t neo_input_injected(void);

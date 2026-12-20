@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app/settings.h"
 #include "frank/input.h"
 #include "frank/platform.h"
 #include "pico/stdlib.h"
@@ -74,8 +75,9 @@ void neo_input_init(void) {
     frank_console_add("k", cmd_k, "NAME...: press (up down left right a b c d start select coin; a+b; a:2000)");
 }
 
-/* a pad's bits as a player's NG_IN_* (player 1's places) */
-static uint32_t pad_bits(uint32_t p) {
+/* the console's pad bits as player 1's NG_IN_* (fixed: the bench's scripts
+ * press them, whatever the mapping) */
+static uint32_t injected_bits(uint32_t p) {
     uint32_t j = 0;
     if (p & FRANK_PAD_UP) j |= NG_IN_UP;
     if (p & FRANK_PAD_DOWN) j |= NG_IN_DOWN;
@@ -91,17 +93,28 @@ static uint32_t pad_bits(uint32_t p) {
     return j;
 }
 
-static uint32_t keyboard_bits(void) {
-    static const struct { uint8_t key; uint32_t bit; } keys[] = {
-        {KEY_UP, NG_IN_UP}, {KEY_DOWN, NG_IN_DOWN}, {KEY_LEFT, NG_IN_LEFT}, {KEY_RIGHT, NG_IN_RIGHT},
-        {KEY_Z, NG_IN_A}, {KEY_X, NG_IN_B}, {KEY_C, NG_IN_C}, {KEY_V, NG_IN_D},
-        {KEY_A, NG_IN_A}, {KEY_S, NG_IN_B}, {KEY_D, NG_IN_C}, {KEY_F, NG_IN_D},
-        {KEY_ENTER, NG_IN_START1}, {KEY_LSHIFT, NG_IN_SELECT1}, {KEY_RSHIFT, NG_IN_SELECT1},
-        {KEY_TAB, NG_IN_SELECT1}, {KEY_5, NG_IN_COIN1},
-    };
+uint32_t neo_input_raw(int dev, int port) {
+    switch (dev) {
+    case DEV_PAD: return frank_input_pad_nes(port);
+    case DEV_USB: return port < 0 ? frank_input_pad_usb() : frank_input_pad_usb_n(port);   /* -1: every pad */
+    default: return 0;
+    }
+}
+
+static bool held(int dev, int port, uint8_t m) {
+    if (m == MAP_NONE) return false;
+    if (dev == DEV_KBD) return frank_input_key_held(m);
+    return (neo_input_raw(dev, port) >> m) & 1;
+}
+
+/* a device's inputs through its mapping, as player 1's NG_IN_* */
+static uint32_t device_bits(int dev, int port) {
+    static const uint32_t map_bit[MAP_COUNT] = {NG_IN_A, NG_IN_B, NG_IN_C, NG_IN_D, NG_IN_START1,
+                                                NG_IN_SELECT1, NG_IN_COIN1, NG_IN_UP, NG_IN_DOWN,
+                                                NG_IN_LEFT, NG_IN_RIGHT};
     uint32_t j = 0;
-    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++)
-        if (frank_input_key_held(keys[i].key)) j |= keys[i].bit;
+    for (int i = 0; i < MAP_COUNT; i++)
+        if (held(dev, port, g_set.map[dev][i])) j |= map_bit[i];
     return j;
 }
 
@@ -125,8 +138,18 @@ static uint32_t no_opposites(uint32_t j) {
     return j;
 }
 
+/* what the inputs given to player n (0, 1) press, in player 1's places */
+static uint32_t player_bits(int n) {
+    const uint8_t me = (uint8_t)(PLAYER_1 + n);
+    uint32_t j = 0;
+    if (g_set.player[IN_NES1] == me) j |= device_bits(DEV_PAD, 0);
+    if (g_set.player[IN_NES2] == me) j |= device_bits(DEV_PAD, 1);
+    for (int u = 0; u < IN_USB_PADS; u++)
+        if (g_set.player[IN_USB1 + u] == me) j |= device_bits(DEV_USB, u);
+    if (g_set.player[IN_KBD] == me) j |= device_bits(DEV_KBD, 0);
+    return j;
+}
+
 uint32_t neo_input_frame(void) {
-    const uint32_t p1 = frank_input_pad_nes(0) | frank_input_pad_usb_n(0) | neo_input_injected();
-    const uint32_t p2 = frank_input_pad_nes(1) | frank_input_pad_usb_n(1);
-    return no_opposites(pad_bits(p1) | keyboard_bits() | as_p2(pad_bits(p2)));
+    return no_opposites(player_bits(0) | injected_bits(neo_input_injected()) | as_p2(player_bits(1)));
 }

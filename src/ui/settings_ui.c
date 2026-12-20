@@ -17,6 +17,7 @@
 
 #include "app/settings.h"
 #include "browser_view.h"
+#include "padview.h"
 #include "ui_core.h"
 
 #define CAT_X 24     /* the texts start where the logo does; a chosen row reaches 10 beyond */
@@ -30,7 +31,7 @@
 #define BODY_RECT 0, BV_HEADER_H, 640, UI_FOOTER_Y - BV_HEADER_H
 
 typedef enum { IT_CHOICE, IT_RANGE, IT_ACTION, IT_INFO } it_kind_t;
-enum { ACT_NONE, ACT_RESET };
+enum { ACT_NONE, ACT_MAPPING, ACT_RESET };
 
 typedef struct {
     const char *label;
@@ -76,8 +77,10 @@ static item_t controls[] = {
     INPUT_ITEM(IN_NES2, "The pad in the second NES/SNES port plays as this player."),
     INPUT_ITEM(IN_USB1, "The USB pad plugged in first plays as this player. A dot: it is there now."),
     INPUT_ITEM(IN_USB2, "The USB pad plugged in second plays as this player. A dot: it is there now."),
-    INPUT_ITEM(IN_KBD, "The keyboard plays as this player: arrows, Z X C V (A B C D), Enter Start, 5 a coin. "
-                       "A dot: one is there now."),
+    INPUT_ITEM(IN_KBD, "The keyboard plays as this player. A dot: one is there now."),
+    {"Button mapping", IT_ACTION, NULL, 0, NULL,
+     "Which button of each pad and which key does what: shown on a pad, changed by pressing.",
+     ACT_MAPPING, -1},
 };
 static item_t system_items[] = {
     {"Welcome screen", IT_CHOICE, &g_set.welcome, 2, onoff_names, "The animated title when the board starts.", ACT_NONE, -1},
@@ -282,6 +285,18 @@ void settings_ui_run(const settings_ui_ctx_t *c) {
             if (in & UI_BTN_RIGHT) step(it, +1);
             if (in & UI_BTN_A) {
                 if (it->kind == IT_CHOICE) step(it, +1);
+                if (it->kind == IT_ACTION && it->action == ACT_MAPPING) {
+                    ui_fade_out(8);
+                    padview_run(c->board, c->version);
+                    /* back: this screen again */
+                    theme_load_palette();
+                    memcpy(ui_back, ui_bg, GFX_W * GFX_H);
+                    draw_body();
+                    ui_present();
+                    ui_fade_in(8);
+                    ui_input_flush();
+                    continue;
+                }
                 if (it->kind == IT_ACTION && it->action == ACT_RESET) {
                     if (reset_armed) {
                         settings_defaults();

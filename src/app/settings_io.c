@@ -14,6 +14,11 @@
 
 static const char *const channel_keys[CH_COUNT] = {"fm_1", "fm_2", "fm_3", "fm_4", "ssg", "adpcm_a", "adpcm_b"};
 
+static const char *const pad_bit_names[] = {"up", "down", "left", "right", "south", "east", "west", "north",
+                                            "l1", "r1", "l2", "r2", "start", "select", "l3", "r3", "home"};
+#define PAD_BITS (int)(sizeof pad_bit_names / sizeof pad_bit_names[0])
+static const char *const dev_keys[DEV_COUNT] = {"map_pad", "map_usb", "map_kbd"};
+
 static int find(const char *v, const char *const *names, int n) {
     for (int i = 0; i < n; i++)
         if (!strcasecmp(v, names[i])) return i;
@@ -24,6 +29,22 @@ static int find(const char *v, const char *const *names, int n) {
 static int boolean(const char *v) { return !strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes"); }
 
 static uint8_t clamp(int v, int max) { return (uint8_t)(v < 0 ? 0 : v > max ? max : v); }
+
+static void parse_map(int dev, char *v) {
+    char *save = NULL;
+    int i = 0;
+    for (char *t = strtok_r(v, ",", &save); t && i < MAP_COUNT; t = strtok_r(NULL, ",", &save), i++) {
+        while (*t == ' ') t++;
+        if (!strcmp(t, "-")) {
+            g_set.map[dev][i] = MAP_NONE;
+        } else if (dev == DEV_KBD) {
+            g_set.map[dev][i] = (uint8_t)strtoul(t, NULL, 16);
+        } else {
+            int b = find(t, pad_bit_names, PAD_BITS);
+            if (b >= 0) g_set.map[dev][i] = (uint8_t)b;
+        }
+    }
+}
 
 static bool apply(const char *k, char *v) {
     int i;
@@ -50,6 +71,11 @@ static bool apply(const char *k, char *v) {
         for (int in = 0; in < IN_COUNT; in++)
             if (!strcmp(k, set_input_keys[in])) {
                 g_set.player[in] = clamp(atoi(v), PLAYER_COUNT - 1);
+                return true;
+            }
+        for (int d = 0; d < DEV_COUNT; d++)
+            if (!strcmp(k, dev_keys[d])) {
+                parse_map(d, v);
                 return true;
             }
         return false;
@@ -90,6 +116,18 @@ bool settings_save(void) {
     for (int c = 0; c < CH_COUNT; c++) f_printf(&f, "%s = %s\n", channel_keys[c], g_set.channel[c] ? "on" : "off");
     f_printf(&f, "welcome = %s\n", g_set.welcome ? "on" : "off");
     for (int in = 0; in < IN_COUNT; in++) f_printf(&f, "%s = %d\n", set_input_keys[in], g_set.player[in]);
+    for (int d = 0; d < DEV_COUNT; d++) {
+        char line[160] = "";
+        for (int i = 0; i < MAP_COUNT; i++) {
+            uint8_t m = g_set.map[d][i];
+            char t[8];
+            if (m == MAP_NONE) snprintf(t, sizeof t, "-");
+            else if (d == DEV_KBD) snprintf(t, sizeof t, "%02x", m);
+            else snprintf(t, sizeof t, "%s", m < PAD_BITS ? pad_bit_names[m] : "-");
+            snprintf(line + strlen(line), sizeof line - strlen(line), "%s%s", i ? "," : "", t);
+        }
+        f_printf(&f, "%s = %s\n", dev_keys[d], line);
+    }
     f_printf(&f, "browser_path = %s\nbrowser_file = %s\n", g_set.last_dir, g_set.last_file);
     return f_close(&f) == FR_OK;
 }

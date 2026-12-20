@@ -29,6 +29,13 @@ enum { PLAYER_OFF, PLAYER_1, PLAYER_2, PLAYER_COUNT };
 /* the YM2610's voices: FM 1..4, the SSG (three square waves and noise), the
  * ADPCM-A samples (six channels), ADPCM-B (one) */
 enum { CH_FM1, CH_FM2, CH_FM3, CH_FM4, CH_SSG, CH_ADPCMA, CH_ADPCMB, CH_COUNT };
+/* the Neo Geo side of a mapping: what each mapped input presses (the pad's
+ * four buttons, Start and Select, the MVS's coin slot, the stick) */
+enum { MAP_A, MAP_B, MAP_C, MAP_D, MAP_START, MAP_SELECT, MAP_COIN, MAP_UP, MAP_DOWN, MAP_LEFT, MAP_RIGHT,
+       MAP_COUNT };
+/* the devices that have a mapping of their own */
+enum { DEV_PAD, DEV_USB, DEV_KBD, DEV_COUNT };   /* NES/SNES ports, the USB pads, keyboards */
+#define MAP_NONE 0xFF
 
 typedef struct {
     /* picture */
@@ -41,6 +48,9 @@ typedef struct {
     uint8_t welcome;
     /* controls */
     uint8_t player[IN_COUNT];      /* PLAYER_*: whose buttons each input presses */
+    /* map[dev][MAP_*]: pads a FRANK_PAD_* bit number (0..16), keyboards a
+     * HID usage; MAP_NONE: nothing */
+    uint8_t map[DEV_COUNT][MAP_COUNT];
     /* the browser: where it was */
     char last_dir[256];
     char last_file[128];
@@ -49,6 +59,8 @@ typedef struct {
 extern settings_t g_set;
 
 void settings_defaults(void);
+/* the default mapping of one device */
+void settings_default_map(int dev);
 void settings_load(void);
 /* true when the card took it */
 bool settings_save(void);
@@ -58,6 +70,7 @@ bool settings_apply_line(char *line);
 extern const char *const set_aout_names[AOUT_COUNT];
 extern const char *const set_skip_names[SKIP_COUNT];
 extern const char *const set_crt_names[CRT_COUNT];
+extern const char *const set_map_names[MAP_COUNT];   /* "A", "B", "C" ... */
 extern const char *const set_player_names[PLAYER_COUNT];
 extern const char *const set_input_names[IN_COUNT];   /* "NES port 1" ... */
 extern const char *const set_input_keys[IN_COUNT];    /* their keys in the file */

@@ -83,7 +83,7 @@ if(NEO_CORE STREQUAL "geo")
         COMPILE_OPTIONS "-O2;-w;-include;${GEO}/ymfm/ymfm_core1_rename.h")
     # the menus: frank-genesis's src/ui and src/app, the board's side in src/ui_hal_neo.c
     set(UI_SRC src/ui/art.c src/ui/browser.c src/ui/browser_view.c src/ui/fonts.c src/ui/gfx.c src/ui/ingame.c
-        src/ui/palette.c src/ui/pixfont.c src/ui/settings_ui.c src/ui/theme.c src/ui/ui_core.c src/ui/welcome.c
+        src/ui/padart.c src/ui/padview.c src/ui/palette.c src/ui/pixfont.c src/ui/settings_ui.c src/ui/theme.c src/ui/ui_core.c src/ui/welcome.c
         src/app/romdb.c src/app/settings.c src/app/settings_io.c src/ui_hal_neo.c)
     add_executable(frank_neogeo src/nc_main.c src/neo_video.c src/neo_input.c src/geo_stubs.c src/neo_arena.c src/neo_arena.S ${UI_SRC} ${GEO_SRC}
         src/neo_ym1.c ${YM1_SRC})
