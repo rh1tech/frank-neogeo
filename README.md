@@ -12,10 +12,27 @@ SD card. The boards (frank-sdk board files, 504 MHz):
 | FRANK M2 (Murmulator 2.0) | `m2_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TDA1387 I2S DAC, PWM | native port | yes |
 | FRANK M2, PIO HDMI | `m2_frank-neogeo-pio_A_BB.uf2` | HDMI (PIO) | the same | native port | yes |
 | Waveshare RP2350-PiZero | `z0_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, a PCM5102A I2S module, or a PCM5122 HAT | both ports (native and PIO-USB) | yes (its console build, PIO-USB as the host) |
+| Murmulator 1 pinout, Pico 2 | `m1_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, TDA1387 I2S DAC, PWM | native port | built, not run |
+| Olimex PICO-PC, Pico 2 | `pc_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, PWM | native port | built, not run |
+| FRANK Nano | `fn_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI | PIO-USB | built, not run |
+| FRANK Z0 | `fz_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec, or a PCM5122 HAT | PIO-USB | built, not run |
+| FRANK Next rev A (the master) | `na_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec | native port (its hub) | built, not run |
+| FRANK Next rev B (the master) | `nb_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec | native port (its hub) | built, not run |
+| Olimex RP2350pc | `ol_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, ES8311 codec | native port (its hub) | built, not run |
+| Adafruit Fruit Jam | `af_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec | PIO-USB | built, not run |
+| Pimoroni Pico DV Demo Base, Pico Plus 2 | `dv_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, PCM5100A I2S DAC, PWM | native port | built, not run |
 
 On the PiZero both USB sockets are hosts, so it has no PS/2 (PIO-USB takes
 its PIO) and no console in the release image. The RAM that second host takes
 comes from the bytes the menus lend the PIO HDMI driver while a game runs.
+
+The games that fit depend on the board's flash (its chip's own size, probed
+at start: a Pico 2 has 4 MB, other modules 16 MB): with little of it a big
+game runs with nothing in flash, all but its sprites in PSRAM and the sprites
+read from the card, so a game whose program and samples need more than about
+5.5 MB of PSRAM does not run there (Metal Slug and the bigger ones). On the
+HSTX boards with PIO-USB (FN, FZ, AF) the sprite cache's tables may go to
+the PSRAM, a little slower, as the second USB host takes the SRAM.
 
 ![Welcome screen](screenshots/welcome.png)
 ![The browser](screenshots/browser.png)
@@ -137,6 +154,7 @@ toolchain 14, CMake, Ninja and Python 3.
 ./build.sh M2 -pio       # PIO HDMI on the M2's pins
 ./build.sh Z0            # the PiZero: both USB ports hosts, no console
 ./build.sh Z0 -usb       # the PiZero's console build: the console on the native port
+./build.sh FN            # any board: M2 Z0 M1 PC FN FZ NA NB OL AF DV
 ./release.sh [A.BB]      # the release UF2s in release/
 ```
 
