@@ -1,0 +1,2708 @@
+/*
+ * ngoTool.exe: its window, and its command line (ngt_cli.h) when it is
+ * started with arguments.
+ *
+ * The window lists the games of a folder, with what each one's copy on the
+ * SD card (or in a folder) is, and makes the copies of the games ticked; its
+ * Install carousel pictures button installs the standard carousel pictures
+ * on the card (or in the folder), its Pick carousel picture button runs the
+ * selected game's attract mode and writes the frame the user picks as its
+ * picture. A worker thread does the
+ * scanning, converting, installing and running; it tells the window what it
+ * does through posted messages, which carry what they report.
+ */
+#define _WIN32_WINNT 0x0601
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#include <windows.h>
+#include <commctrl.h>
+#include <dbt.h>
+#include <process.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <wchar.h>
+
+#include "ngt_cli.h"
+#include "ngt_job.h"
+#include "ngt_pictures.h"
+#include "ngt_picker.h"
+#include "ngt_plat.h"
+#include "ngt_win32.h"
+#include "resource.h"
+
+#define WIDEN2(s) L##s
+#define WIDEN(s) WIDEN2(s)
+#define NGT_VERSION_W WIDEN(NGT_VERSION)
+#define NGT_UNIBIOS_SITE_W WIDEN(NGT_UNIBIOS_SITE)
+
+enum
+{
+    WM_APP_LOG = WM_APP + 1, /* lp: a line (wchar_t *, freed here) */
+    WM_APP_SCANNED,          /* lp: scan_t *, the games and their copies */
+    WM_APP_GAME,             /* wp: the game, lp: what came of it (result_text[]) */
+    WM_APP_PROGRESS,         /* wp: per mille done, lp: the status line (wchar_t *, freed here) or NULL */
+    WM_APP_STATUS,           /* lp: the conversion's last status line (wchar_t *, freed here) */
+    WM_APP_DONE,             /* wp: the job */
+    WM_APP_LATEST,           /* to the pictures window: lp: latest_t *, freed there */
+    WM_APP_FRAME,            /* to the picker: lp: pick_frame_t *, freed there */
+    WM_APP_PICK_TEXT,        /* to the picker: lp: its status line (wchar_t *, freed there) */
+    WM_APP_PICK_END,         /* to the picker: lp: why the game did not run (wchar_t *, freed there), NULL: it ran */
+    WM_APP_CHECK_BIOS,       /* the window is up: the card's BIOS files (check_card_bios()) */
+};
+enum { JOB_NONE, JOB_SCAN, JOB_CONVERT, JOB_PICTURES };
+enum { RES_MADE, RES_FAILED, RES_STOPPED, RES_SKIPPED };
+static const wchar_t *const result_text[] = {L"made", L"failed", L"stopped", L"left out"};
+#define TIMER_SCAN 1
+
+/* How each control follows the window when it is resized. */
+enum { MOVE_X = 1, MOVE_Y = 2, GROW_X = 4, GROW_Y = 8 };
+static const struct
+{
+    int id, how;
+} anchors[] = {
+    {IDC_SRC, GROW_X},           {IDC_SRC_BROWSE, MOVE_X},        {IDC_CARD, GROW_X},
+    {IDC_CARD_BROWSE, MOVE_X},   {IDC_FOLDER, GROW_X},            {IDC_FOLDER_BROWSE, MOVE_X},
+    {IDC_FORMATS, GROW_X},       {IDC_NOTICE, GROW_X},            {IDC_GAMES, GROW_X | GROW_Y},
+    {IDC_LOG_LABEL, MOVE_Y},
+    {IDC_LOG, MOVE_Y | GROW_X},  {IDC_STATUS, MOVE_Y | GROW_X},   {IDC_PROGRESS, MOVE_Y | GROW_X},
+    {IDC_SHOW_HELP, MOVE_X | MOVE_Y}, {IDC_PICK, MOVE_X | MOVE_Y},     {IDC_PICTURES, MOVE_X | MOVE_Y},
+    {IDOK, MOVE_X | MOVE_Y},
+    {IDCANCEL, MOVE_X | MOVE_Y},
+};
+#define NANCHORS ((int)(sizeof(anchors) / sizeof(anchors[0])))
+
+/* What cannot be changed while the worker converts */
+static const int inputs[] = {IDC_SRC,       IDC_SRC_BROWSE, IDC_TO_CARD,       IDC_CARD,       IDC_CARD_BROWSE,
+                             IDC_TO_FOLDER, IDC_FOLDER,     IDC_FOLDER_BROWSE, IDC_SELECT_ALL, IDC_GAMES};
+
+/* A scan: its inputs, then what it found */
+typedef struct
+{
+    char *src;            /* the folder of games, NULL: none */
+    char *card, *folder;  /* where the copies go (one of them), both NULL: not chosen */
+    int log_games;        /* the source is new: its entries that are no games go to the log */
+    ngt_list_t list;      /* the games */
+    int *state;           /* each one's enum ngt_state, -1: no destination */
+} scan_t;
+
+/* A conversion: the games and where their copies go */
+typedef struct
+{
+    char *card, *folder;
+    ngt_game_t *g;
+    int *index; /* each game's place in the window's list */
+    int n;
+    uint64_t total, before; /* the bytes of all copies, of those made before this one */
+    int at;                 /* the game being made */
+    int permille;
+} convert_t;
+
+/* The standard pictures: the card's set, the newest release, the user's choice */
+typedef struct
+{
+    char *card;            /* the card's root, or the folder for the copies */
+    int in_folder;         /* card is the folder for the copies */
+    char tag[32];          /* the card's set, "" none */
+    int files;
+    ngt_release_t rel;     /* the newest release, when have_rel */
+    int have_rel;
+    wchar_t zip[NGT_PATH]; /* "From a zip file": that zip */
+    int replace;           /* the user's own pictures replaced too */
+    int permille;
+} pictures_t;
+
+/* A frame of the attract mode, from the picker's worker */
+typedef struct
+{
+    int frame;
+    uint16_t pic[NGT_PIC_W * NGT_PIC_H];          /* as the carousel shows it */
+    uint16_t shown[NGT_SHOWN_W * NGT_SHOWN_H];    /* as the screen shows it, for the large views */
+} pick_frame_t;
+
+/* The picture picker: the game, its frames shown, the one picked */
+typedef struct
+{
+    HWND dlg;
+    ngt_game_t g;
+    char *card;
+    uint8_t *bios;
+    wchar_t *bios_from;
+    HANDLE thread;
+    volatile LONG stop;
+    int percent;               /* of the reading, -1: not yet */
+    int ran;                   /* the worker is done */
+    pick_frame_t **frames;     /* those shown, in the grid's order */
+    int n, cap;
+    uint16_t now[NGT_PIC_W * NGT_PIC_H];
+    int has_now;
+    HBITMAP now_bmp;
+    int scale;                 /* the thumbnails: the pictures this many times */
+    HIMAGELIST images;
+    int picked;                /* the frame picked (index), -1: none */
+    POINT min_track;
+    int need_h;                /* the client height the preview needs (pick_layout()) */
+    int sel;                   /* the frame selected (index), shown large beside the grid; -1: none */
+    HBITMAP sel_bmp;           /* it, each pixel scale x scale */
+    HWND pop;                  /* the popup of the frame the mouse rests on */
+    int pop_item;              /* its frame (index), -1: hidden */
+    int pop_scale;
+    HBITMAP pop_bmp;
+} pick_t;
+
+/* The newest release, looked up for the pictures window */
+typedef struct
+{
+    HWND dlg;
+    ngt_release_t rel;
+    char err[512];
+    int ok;
+} latest_t;
+
+static struct
+{
+    HWND dlg;
+    wchar_t bios[NGT_PATH]; /* the UniBIOS the user chose, for this session ("": none) */
+    wchar_t bios_asked[NGT_PATH]; /* the card last asked about its BIOS files (ask_card_bios()) */
+    int ready;
+    RECT rects[NANCHORS];
+    SIZE client0;
+    POINT min_track;
+    int job;            /* the worker's job, JOB_NONE: idle; the scan runs beside it (scanning) */
+    int scanning;       /* the scan's worker runs: the list is not yet that of the inputs */
+    int scan_again;     /* the inputs changed while a worker was busy */
+    int src_changed;    /* the source changed since the last scan */
+    int card_changed;   /* another card was chosen: its games may be the source */
+    int card_picked;    /* ... picked from the list or with Browse, not typed: its BIOS files are asked for */
+    int after_convert;  /* the scan after a conversion: what failed stays shown */
+    int closing;        /* close when the worker is done */
+    volatile LONG cancel;
+    int setting;        /* the program fills the list, not the user */
+    ngt_list_t list;    /* the games shown, in their rows' order */
+    int *state;         /* each one's enum ngt_state, -1: no destination */
+    int *result;        /* after a conversion: result_text[], -1: none */
+    int has_dest;
+} app;
+
+static HWND item(int id)
+{
+    return GetDlgItem(app.dlg, id);
+}
+
+static wchar_t *wformat(const wchar_t *fmt, ...)
+{
+    wchar_t *s = (wchar_t *)malloc(2048 * sizeof(wchar_t));
+    if (!s)
+        abort();
+    va_list ap;
+    va_start(ap, fmt);
+    vswprintf(s, 2048, fmt, ap);
+    va_end(ap);
+    return s;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The worker                                                                */
+/* ------------------------------------------------------------------------- */
+
+static void post_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    wchar_t *w = ngt_widen(line);
+    if (!PostMessageW(app.dlg, WM_APP_LOG, 0, (LPARAM)w))
+        free(w);
+}
+
+static void scan_free(scan_t *s)
+{
+    if (!s)
+        return;
+    free(s->src);
+    free(s->card);
+    free(s->folder);
+    ngt_list_free(&s->list);
+    free(s->state);
+    free(s);
+}
+
+static int by_title(const void *a, const void *b)
+{
+    const ngt_game_t *x = (const ngt_game_t *)a, *y = (const ngt_game_t *)b;
+    const int t = strcasecmp(x->title[0] ? x->title : x->set, y->title[0] ? y->title : y->set);
+    return t ? t : strcasecmp(x->set, y->set);
+}
+
+static unsigned __stdcall scan_worker(void *arg)
+{
+    scan_t *s = (scan_t *)arg;
+    if (s->src)
+    {
+        const char *src[1] = {s->src};
+        ngt_gather(src, 1, &s->list, s->log_games ? post_log : NULL, NULL);
+        if (s->list.n)
+            qsort(s->list.g, (size_t)s->list.n, sizeof(ngt_game_t), by_title);
+    }
+    s->state = (int *)malloc(sizeof(int) * (size_t)(s->list.n ? s->list.n : 1));
+    ngt_dest_t d;
+    const int dest = (s->card || s->folder) && ngt_dest_open(&d, s->card, s->folder, 0) == 0;
+    for (int i = 0; s->state && i < s->list.n; i++)
+    {
+        char note[NGT_PATH + 256];
+        s->state[i] = dest ? ngt_dest_state(&d, &s->list.g[i], note, sizeof(note)) : -1;
+        if (dest && note[0] && s->log_games)
+            post_log(NULL, note);
+    }
+    if (dest)
+        ngt_dest_close(&d);
+    if (!PostMessageW(app.dlg, WM_APP_SCANNED, 0, (LPARAM)s))
+        scan_free(s);
+    PostMessageW(app.dlg, WM_APP_DONE, JOB_SCAN, 0);
+    return 0;
+}
+
+static int convert_progress(void *ctx, uint32_t done, uint32_t total)
+{
+    convert_t *c = (convert_t *)ctx;
+    (void)total;
+    const int pm = c->total ? (int)((c->before + done) * 1000 / c->total) : 0;
+    if (pm != c->permille)
+    {
+        c->permille = pm;
+        PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)pm, 0);
+    }
+    return app.cancel != 0;
+}
+
+static uint64_t game_bytes(const ngt_game_t *g)
+{
+    ngo_header_t h;
+    ngo_layout(&h, g->set, g->size, g->stamp);
+    return h.total;
+}
+
+static unsigned __stdcall convert_worker(void *arg)
+{
+    convert_t *c = (convert_t *)arg;
+    ngt_dest_t d;
+    char line[2 * NGT_PATH];
+    int made = 0, failed = 0, skipped = 0;
+    if (ngt_dest_open(&d, c->card, c->folder, 1) != 0)
+    {
+        post_log(NULL, "");
+        snprintf(line, sizeof(line), "%s: cannot be made", d.dir);
+        post_log(NULL, line);
+    }
+    else
+    {
+        post_log(NULL, "");
+        ngt_banner(&d, line, sizeof(line));
+        post_log(NULL, line);
+        for (int i = 0; i < c->n; i++)
+            c->total += game_bytes(&c->g[i]);
+        for (c->at = 0; c->at < c->n && !app.cancel; c->at++)
+        {
+            const ngt_game_t *g = &c->g[c->at];
+            wchar_t *set = ngt_widen(g->set);
+            PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)c->permille,
+                         (LPARAM)wformat(L"Converting %ls (%d of %d)...", set, c->at + 1, c->n));
+            free(set);
+            const int state = ngt_dest_state(&d, g, line, sizeof(line));
+            if (line[0])
+                post_log(NULL, line);
+            int res;
+            if (state == NGT_LEFT_OUT || state == NGT_ONLY_COPY)
+                res = RES_SKIPPED, skipped++;
+            else
+            {
+                const int r = ngt_make_copy(&d, g, convert_progress, c, post_log, NULL);
+                res = r > 0 ? RES_MADE : r < 0 ? RES_STOPPED : RES_FAILED;
+                made += r > 0;
+                failed += r == 0;
+            }
+            PostMessageW(app.dlg, WM_APP_GAME, (WPARAM)c->index[c->at], res);
+            c->before += game_bytes(g);
+        }
+        snprintf(line, sizeof(line), "%d made, %d failed, %d left out%s", made, failed, skipped,
+                 app.cancel ? ", the rest stopped" : "");
+        post_log(NULL, line);
+        ngt_dest_count(&d, line, sizeof(line));
+        if (line[0])
+            post_log(NULL, line);
+        ngt_dest_close(&d);
+    }
+    PostMessageW(app.dlg, WM_APP_PROGRESS, app.cancel ? (WPARAM)c->permille : 1000, 0);
+    PostMessageW(app.dlg, WM_APP_STATUS, 0,
+                 (LPARAM)wformat(app.cancel ? L"Stopped: %d made, %d failed." : L"Done: %d made, %d failed.", made,
+                                 failed));
+    free(c->card);
+    free(c->folder);
+    free(c->g);
+    free(c->index);
+    free(c);
+    PostMessageW(app.dlg, WM_APP_DONE, JOB_CONVERT, 0);
+    return 0;
+}
+
+static int pictures_progress(void *ctx, uint64_t done, uint64_t total)
+{
+    pictures_t *p = (pictures_t *)ctx;
+    if (!total)
+        total = p->rel.size;
+    const int pm = total ? (int)(done * 1000 / total) : 0;
+    if (pm != p->permille)
+    {
+        p->permille = pm;
+        PostMessageW(app.dlg, WM_APP_PROGRESS, (WPARAM)pm, 0);
+    }
+    return app.cancel != 0;
+}
+
+static void pictures_free(pictures_t *p)
+{
+    if (p)
+        free(p->card);
+    free(p);
+}
+
+static unsigned __stdcall pictures_worker(void *arg)
+{
+    pictures_t *p = (pictures_t *)arg;
+    char *zip = p->zip[0] ? ngt_narrow(p->zip) : NULL;
+    wchar_t *tag = ngt_widen(p->rel.tag);
+    post_log(NULL, "");
+    if (p->in_folder)
+    {
+        char line[NGT_PATH + 128];
+        snprintf(line, sizeof(line), "Into %s%sMetadata\\neogeo: copy the Metadata folder to the root of the SD card",
+                 p->card, p->card[0] && p->card[strlen(p->card) - 1] == '\\' ? "" : "\\");
+        post_log(NULL, line);
+    }
+    PostMessageW(app.dlg, WM_APP_PROGRESS, 0,
+                 (LPARAM)(zip ? wformat(L"Installing the pictures from the zip file...")
+                              : wformat(L"Downloading the pictures of %ls...", tag)));
+    free(tag);
+    /* the user asked for this set: every file is checked */
+    const int r = ngt_pictures_update(p->card, zip, zip ? NULL : &p->rel, 1, p->replace, pictures_progress, p, post_log,
+                                      NULL);
+    PostMessageW(app.dlg, WM_APP_PROGRESS, r >= 0 ? 1000 : (WPARAM)p->permille, 0);
+    PostMessageW(app.dlg, WM_APP_STATUS, 0,
+                 (LPARAM)wformat(r > 0            ? L"The pictures are installed."
+                                 : r == 0         ? L"These pictures are already installed."
+                                 : app.cancel     ? L"Stopped: the pictures are not installed."
+                                                  : L"The pictures are not installed: see the log."));
+    free(zip);
+    pictures_free(p);
+    PostMessageW(app.dlg, WM_APP_DONE, JOB_PICTURES, 0);
+    return 0;
+}
+
+static unsigned __stdcall latest_worker(void *arg)
+{
+    latest_t *l = (latest_t *)arg;
+    l->ok = ngt_pictures_latest(&l->rel, l->err, sizeof(l->err)) == 0;
+    if (!PostMessageW(l->dlg, WM_APP_LATEST, 0, (LPARAM)l))
+        free(l); /* the pictures window is closed */
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The window                                                                */
+/* ------------------------------------------------------------------------- */
+
+static int busy(void)
+{
+    return app.job == JOB_CONVERT || app.job == JOB_PICTURES;
+}
+
+static void log_text(const wchar_t *s)
+{
+    HWND log = item(IDC_LOG);
+    const int end = GetWindowTextLengthW(log);
+    SendMessageW(log, EM_SETSEL, (WPARAM)end, (LPARAM)end);
+    SendMessageW(log, EM_REPLACESEL, FALSE, (LPARAM)s);
+}
+
+static void log_line(const wchar_t *s)
+{
+    log_text(s);
+    log_text(L"\r\n");
+}
+
+/* A field's text, trimmed, with quotes taken off, as a full path; "" when empty */
+static void field_path(int id, wchar_t *out, int size)
+{
+    wchar_t text[NGT_PATH];
+    GetDlgItemTextW(app.dlg, id, text, NGT_PATH);
+    wchar_t *s = text;
+    while (*s == L' ' || *s == L'"')
+        s++;
+    size_t n = wcslen(s);
+    while (n && (s[n - 1] == L' ' || s[n - 1] == L'"'))
+        s[--n] = 0;
+    out[0] = 0;
+    if (*s && !GetFullPathNameW(s, (DWORD)size, out, NULL))
+        swprintf(out, (size_t)size, L"%ls", s);
+}
+
+/* The card's root: a drive picked from the list, or whatever was typed */
+static void card_path(wchar_t *out, int size)
+{
+    HWND combo = item(IDC_CARD);
+    wchar_t text[NGT_PATH], entry[NGT_PATH];
+    GetWindowTextW(combo, text, NGT_PATH);
+    const int n = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < n; i++)
+    {
+        if (SendMessageW(combo, CB_GETLBTEXTLEN, (WPARAM)i, 0) >= NGT_PATH)
+            continue;
+        SendMessageW(combo, CB_GETLBTEXT, (WPARAM)i, (LPARAM)entry);
+        if (!wcscmp(entry, text))
+        {
+            swprintf(out, (size_t)size, L"%c:\\", (wchar_t)SendMessageW(combo, CB_GETITEMDATA, (WPARAM)i, 0));
+            return;
+        }
+    }
+    field_path(IDC_CARD, out, size);
+}
+
+static int to_card(void)
+{
+    return IsDlgButtonChecked(app.dlg, IDC_TO_CARD) == BST_CHECKED;
+}
+
+/* where the copies go, as UTF-8 (free()), both NULL when not chosen */
+static void destination(char **card, char **folder)
+{
+    wchar_t path[NGT_PATH];
+    *card = *folder = NULL;
+    if (to_card())
+        card_path(path, NGT_PATH);
+    else
+        field_path(IDC_FOLDER, path, NGT_PATH);
+    if (path[0])
+        *(to_card() ? card : folder) = ngt_narrow(path);
+}
+
+static int has_neogeo(wchar_t letter)
+{
+    wchar_t path[16];
+    swprintf(path, 16, L"%c:\\roms\\neogeo", letter);
+    const DWORD a = GetFileAttributesW(path);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* The removable drives that hold a medium. With choose set, or when the
+ * field is empty, one is picked: the drive this program was started from
+ * when it has /roms/neogeo, else the first removable drive that has it,
+ * else the first removable drive. */
+static void fill_drives(int choose)
+{
+    HWND combo = item(IDC_CARD);
+    wchar_t keep[NGT_PATH];
+    GetWindowTextW(combo, keep, NGT_PATH);
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    int first = -1, first_card = -1;
+    const DWORD mask = GetLogicalDrives();
+    for (int d = 2; d < 26; d++) /* not A: and B: */
+    {
+        wchar_t root[4] = {(wchar_t)(L'A' + d), L':', L'\\', 0}, label[MAX_PATH + 1] = L"";
+        if (!(mask & (1u << d)) || GetDriveTypeW(root) != DRIVE_REMOVABLE ||
+            !GetVolumeInformationW(root, label, MAX_PATH + 1, NULL, NULL, NULL, NULL, 0))
+            continue;
+        wchar_t text[MAX_PATH + 16];
+        if (*label)
+            swprintf(text, MAX_PATH + 16, L"%ls  (%ls)", root, label);
+        else
+            swprintf(text, MAX_PATH + 16, L"%ls", root);
+        const int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)text);
+        SendMessageW(combo, CB_SETITEMDATA, (WPARAM)i, root[0]);
+        if (first < 0)
+            first = d;
+        if (first_card < 0 && has_neogeo(root[0]))
+            first_card = d;
+    }
+    if (!choose && *keep)
+    {
+        SetWindowTextW(combo, keep);
+        return;
+    }
+    wchar_t exe[MAX_PATH];
+    int pick;
+    if (GetModuleFileNameW(NULL, exe, MAX_PATH) && exe[1] == L':' && has_neogeo(exe[0]))
+        pick = (exe[0] & ~0x20) - L'A';
+    else
+        pick = first_card >= 0 ? first_card : first;
+    if (pick < 0)
+        return;
+    const int n = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < n; i++)
+        if ((int)SendMessageW(combo, CB_GETITEMDATA, (WPARAM)i, 0) == L'A' + pick)
+        {
+            SendMessageW(combo, CB_SETCURSEL, (WPARAM)i, 0);
+            return;
+        }
+    wchar_t root[4] = {(wchar_t)(L'A' + pick), L':', L'\\', 0}; /* not removable, but the card */
+    SetWindowTextW(combo, root);
+}
+
+/* With the card chosen and no source yet: the card's own games */
+static void source_from_card(void)
+{
+    wchar_t src[NGT_PATH], card[NGT_PATH], games[NGT_PATH + 16];
+    field_path(IDC_SRC, src, NGT_PATH);
+    if (src[0] || !to_card())
+        return;
+    card_path(card, NGT_PATH);
+    if (!card[0])
+        return;
+    const size_t n = wcslen(card);
+    swprintf(games, NGT_PATH + 16, L"%ls%lsroms\\neogeo", card, n && card[n - 1] == L'\\' ? L"" : L"\\");
+    const DWORD a = GetFileAttributesW(games);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        app.setting = 1;
+        SetDlgItemTextW(app.dlg, IDC_SRC, games);
+        app.setting = 0;
+        app.src_changed = 1;
+    }
+}
+
+static int checked_count(void)
+{
+    int n = 0;
+    for (int r = 0; r < app.list.n; r++)
+        n += ListView_GetCheckState(item(IDC_GAMES), r) != 0;
+    return n;
+}
+
+/* a row with a box: not left out, not only a copy, with a destination */
+static int can_tick(int r)
+{
+    return app.has_dest && app.state[r] != NGT_LEFT_OUT && app.state[r] != NGT_ONLY_COPY;
+}
+
+static void update_buttons(void)
+{
+    const int working = busy();
+    wchar_t card[NGT_PATH] = L"", folder[NGT_PATH] = L"";
+    if (to_card())
+        card_path(card, NGT_PATH);
+    else
+        field_path(IDC_FOLDER, folder, NGT_PATH);
+    const int idle = app.job == JOB_NONE && !app.scanning;
+    EnableWindow(item(IDOK), idle && checked_count() > 0);
+    /* the pictures need no list: as soon as there is a card or a folder, also while the games are looked for */
+    EnableWindow(item(IDC_PICTURES), app.job == JOB_NONE && (card[0] || folder[0]));
+    const int sel = ListView_GetNextItem(item(IDC_GAMES), -1, LVNI_SELECTED);
+    EnableWindow(item(IDC_PICK), idle && card[0] && sel >= 0 && sel < app.list.n);
+    SetDlgItemTextW(app.dlg, IDCANCEL, working ? L"Stop" : L"Close");
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+        EnableWindow(item(inputs[i]), !working);
+    if (!working)
+    {
+        EnableWindow(item(IDC_CARD), to_card());
+        EnableWindow(item(IDC_CARD_BROWSE), to_card());
+        EnableWindow(item(IDC_FOLDER), !to_card());
+        EnableWindow(item(IDC_FOLDER_BROWSE), !to_card());
+    }
+    int ticked = 0, all = 0;
+    for (int r = 0; r < app.list.n; r++)
+        if (can_tick(r))
+        {
+            all++;
+            ticked += ListView_GetCheckState(item(IDC_GAMES), r) != 0;
+        }
+    CheckDlgButton(app.dlg, IDC_SELECT_ALL, !ticked ? BST_UNCHECKED : ticked == all ? BST_CHECKED : BST_INDETERMINATE);
+}
+
+static void set_notice(void)
+{
+    int count[5] = {0};
+    for (int r = 0; r < app.list.n; r++)
+        if (app.state[r] >= 0)
+            count[app.state[r]]++;
+    wchar_t text[256];
+    if (!app.list.n)
+        text[0] = 0;
+    else if (!app.has_dest)
+        swprintf(text, 256, L"%d games", app.list.n);
+    else
+    {
+        int at = swprintf(text, 256, L"%d games: %d without a copy, %d current", app.list.n,
+                          count[NGT_MISSING] + count[NGT_OLD], count[NGT_CURRENT]);
+        if (count[NGT_LEFT_OUT])
+            at += swprintf(text + at, 256 - (size_t)at, L", %d left out", count[NGT_LEFT_OUT]);
+        if (count[NGT_ONLY_COPY])
+            swprintf(text + at, 256 - (size_t)at, L", %d only a copy", count[NGT_ONLY_COPY]);
+    }
+    SetDlgItemTextW(app.dlg, IDC_NOTICE, text);
+}
+
+static const wchar_t *copy_text(int r)
+{
+    static const wchar_t *const text[] = {L"to make", L"to make again", L"current", L"left out", L"only a copy"};
+    if (app.result[r] >= 0)
+        return result_text[app.result[r]];
+    return app.state[r] < 0 ? L"" : text[app.state[r]];
+}
+
+static void set_cell(int r, int col, const wchar_t *text)
+{
+    LVITEMW it = {0};
+    it.iSubItem = col;
+    it.pszText = (LPWSTR)text;
+    SendMessageW(item(IDC_GAMES), LVM_SETITEMTEXTW, (WPARAM)r, (LPARAM)&it);
+}
+
+/* old_list with its states and ticks: a set that has the same state keeps
+ * its tick (NULL: none) */
+static void fill_list(const ngt_list_t *old_list, const int *old_state, const int *old_tick)
+{
+    HWND lv = item(IDC_GAMES);
+    app.setting = 1;
+    SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(lv);
+    for (int r = 0; r < app.list.n; r++)
+    {
+        const ngt_game_t *g = &app.list.g[r];
+        wchar_t *set = ngt_widen(g->set), *title = ngt_widen(g->title[0] ? g->title : g->set);
+        wchar_t *year = ngt_widen(g->year), *from = ngt_widen(g->copy_only ? "copy" : ngt_form_name[g->form]);
+        wchar_t size[32];
+        swprintf(size, 32, L"%.1f MB", game_bytes(g) / 1048576.0);
+        LVITEMW it = {0};
+        it.mask = LVIF_TEXT;
+        it.iItem = r;
+        it.pszText = set;
+        SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        set_cell(r, 1, title);
+        set_cell(r, 2, year);
+        set_cell(r, 3, from);
+        set_cell(r, 4, size);
+        set_cell(r, 5, copy_text(r));
+        free(set), free(title), free(year), free(from);
+        /* the tick as it was for the same set, else: ticked when its copy is to be made */
+        int tick = app.state[r] == NGT_MISSING || app.state[r] == NGT_OLD;
+        for (int k = 0; old_tick && k < old_list->n; k++)
+            if (!strcasecmp(old_list->g[k].set, g->set) && old_state[k] == app.state[r])
+            {
+                tick = old_tick[k];
+                break;
+            }
+        ListView_SetItemState(lv, r, INDEXTOSTATEIMAGEMASK(can_tick(r) ? (tick ? 2 : 1) : 0), LVIS_STATEIMAGEMASK);
+    }
+    SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(lv, NULL, TRUE);
+    app.setting = 0;
+    set_notice();
+    update_buttons();
+}
+
+static void start_scan(void)
+{
+    if (app.job != JOB_NONE || app.scanning)
+    {
+        app.scan_again = 1;
+        return;
+    }
+    scan_t *s = (scan_t *)calloc(1, sizeof(scan_t));
+    if (!s)
+        return;
+    wchar_t src[NGT_PATH];
+    field_path(IDC_SRC, src, NGT_PATH);
+    if (src[0])
+        s->src = ngt_narrow(src);
+    destination(&s->card, &s->folder);
+    s->log_games = app.src_changed;
+    if (app.src_changed && s->src)
+    {
+        log_line(L"");
+        log_line(L"Looking for games...");
+    }
+    app.src_changed = 0;
+    app.scanning = 1;
+    if (!app.after_convert)
+        SetDlgItemTextW(app.dlg, IDC_STATUS, L"Looking for games...");
+    update_buttons();
+    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, scan_worker, s, 0, NULL);
+    if (t)
+        CloseHandle(t);
+    else
+    {
+        scan_free(s);
+        app.scanning = 0;
+        update_buttons();
+    }
+}
+
+static void scanned(scan_t *s)
+{
+    ngt_list_t old = app.list;
+    int *old_state = app.state, *old_result = app.result;
+    int *old_tick = (int *)malloc(sizeof(int) * (size_t)(old.n + 1));
+    for (int k = 0; old_tick && k < old.n; k++)
+        old_tick[k] = ListView_GetCheckState(item(IDC_GAMES), k) != 0;
+    app.list = s->list;
+    app.state = s->state;
+    s->list.g = NULL;
+    s->list.n = 0;
+    s->state = NULL;
+    app.has_dest = s->card || s->folder;
+    app.result = (int *)malloc(sizeof(int) * (size_t)(app.list.n + 1));
+    for (int r = 0; app.result && r < app.list.n; r++)
+    {
+        app.result[r] = -1;
+        for (int k = 0; app.after_convert && k < old.n; k++)
+            if (!strcasecmp(old.g[k].set, app.list.g[r].set) && app.state[r] != NGT_CURRENT &&
+                (old_result[k] == RES_FAILED || old_result[k] == RES_STOPPED))
+                app.result[r] = old_result[k];
+    }
+    const int after_convert = app.after_convert;
+    app.after_convert = 0;
+    fill_list(&old, old_state, old_tick);
+    ngt_list_free(&old);
+    free(old_state);
+    free(old_result);
+    free(old_tick);
+    if (!after_convert && !busy()) /* else the conversion's last line, or the pictures' line, stays */
+        SetDlgItemTextW(app.dlg, IDC_STATUS, s->src && !app.list.n ? L"No games there." : L"");
+    scan_free(s);
+}
+
+/* ------------------------------------------------------------------------- */
+/* The BIOS files on the card                                                */
+/* ------------------------------------------------------------------------- */
+
+/* The download (ngt_bios_download()) on a thread while a task dialog shows
+ * its progress. Cancel leaves the thread to end on its own: whichever of the
+ * two comes last frees it. */
+enum { DL_RUNNING, DL_DONE, DL_LEFT };
+typedef struct
+{
+    char *card;
+    int mask;                 /* the files (bits 1 << i) */
+    volatile LONG state, cancel;
+    volatile LONG at;         /* the file being downloaded */
+    volatile LONG got, total; /* its bytes */
+    int shown;                /* the file the dialog names, -1: none */
+    wchar_t title[64];
+    uint8_t *bios;            /* the UniBIOS */
+    char path[NGT_BIOS_FILES][NGT_PATH], err[NGT_BIOS_FILES][512];
+} bios_dl_t;
+
+static void bios_dl_free(bios_dl_t *d)
+{
+    free(d->card);
+    free(d->bios);
+    free(d);
+}
+
+static int bios_dl_progress(void *ctx, uint64_t got, uint64_t total)
+{
+    bios_dl_t *d = (bios_dl_t *)ctx;
+    InterlockedExchange(&d->got, (LONG)got);
+    InterlockedExchange(&d->total, (LONG)total);
+    return d->cancel != 0;
+}
+
+static DWORD WINAPI bios_dl_worker(void *arg)
+{
+    bios_dl_t *d = (bios_dl_t *)arg;
+    for (int i = 0; i < NGT_BIOS_FILES && !d->cancel; i++)
+    {
+        if (!(d->mask & 1 << i))
+            continue;
+        InterlockedExchange(&d->total, 0);
+        InterlockedExchange(&d->got, 0);
+        InterlockedExchange(&d->at, i);
+        uint8_t *b = ngt_bios_download(d->card, i, bios_dl_progress, d, d->path[i], sizeof(d->path[i]), d->err[i],
+                                       sizeof(d->err[i]));
+        if (i == NGT_BIOS_UNI)
+            d->bios = b;
+        else
+            free(b);
+    }
+    if (InterlockedExchange(&d->state, DL_DONE) == DL_LEFT)
+        bios_dl_free(d);
+    return 0;
+}
+
+static HRESULT CALLBACK bios_dl_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref)
+{
+    (void)lp;
+    bios_dl_t *d = (bios_dl_t *)ref;
+    switch (msg)
+    {
+    case TDN_CREATED:
+        SendMessageW(h, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
+        break;
+    case TDN_TIMER:
+        if (d->at != d->shown)
+        {
+            int n = 0, k = 0;
+            for (int i = 0; i < NGT_BIOS_FILES; i++)
+                if (d->mask & 1 << i)
+                    n++, k += i <= d->at;
+            d->shown = d->at;
+            wchar_t *name = ngt_widen(ngt_bios_name(d->shown));
+            _snwprintf(d->title, 63, L"Downloading %ls (%d of %d)...", name, k, n);
+            free(name);
+            SendMessageW(h, TDM_SET_ELEMENT_TEXT, TDE_MAIN_INSTRUCTION, (LPARAM)d->title);
+        }
+        if (d->total > 0)
+        {
+            SendMessageW(h, TDM_SET_MARQUEE_PROGRESS_BAR, FALSE, 0);
+            SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 1000));
+            SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, (WPARAM)((int64_t)d->got * 1000 / d->total), 0);
+        }
+        if (d->state == DL_DONE)
+            SendMessageW(h, TDM_CLICK_BUTTON, IDCANCEL, 0); /* its only button: closes it */
+        break;
+    case TDN_BUTTON_CLICKED:
+        if (wp == IDCANCEL && d->state != DL_DONE)
+            InterlockedExchange(&d->cancel, 1);
+        break;
+    }
+    return S_OK;
+}
+
+/* The files of mask (bits 1 << i) onto the card, with their progress, a line
+ * each in the log and a message for those that failed; title the dialogs'.
+ * The UniBIOS when it was one of them and came (uni_from its path, free()),
+ * else NULL. */
+static uint8_t *download_bios(const char *card, int mask, const wchar_t *title, wchar_t **uni_from)
+{
+    bios_dl_t *d = (bios_dl_t *)calloc(1, sizeof(bios_dl_t));
+    if (!d || !(d->card = _strdup(card)))
+    {
+        free(d);
+        return NULL;
+    }
+    d->mask = mask;
+    d->shown = -1;
+    wchar_t content[512];
+    int len = 0;
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+        if (mask & 1 << i)
+        {
+            wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
+            len += _snwprintf(content + len, 511 - len, L"%ls%ls%ls from %ls", len ? L", " : L"",
+                              i == NGT_BIOS_UNI ? L"the Universe BIOS 4.0, " : L"", name, site);
+            free(name);
+            free(site);
+        }
+    _snwprintf(content + len, 511 - len, L"; onto the SD card in \\bios.");
+    content[511] = 0;
+    HANDLE t = CreateThread(NULL, 0, bios_dl_worker, d, 0, NULL);
+    if (!t)
+    {
+        bios_dl_free(d);
+        return NULL;
+    }
+    CloseHandle(t);
+    TASKDIALOGCONFIG c;
+    memset(&c, 0, sizeof(c));
+    c.cbSize = sizeof(c);
+    c.hwndParent = app.dlg;
+    c.dwFlags = TDF_SHOW_MARQUEE_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_POSITION_RELATIVE_TO_WINDOW |
+                TDF_ALLOW_DIALOG_CANCELLATION;
+    c.pszWindowTitle = title;
+    c.pszMainInstruction = L"Downloading the Neo Geo BIOS...";
+    c.pszContent = content;
+    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    c.pfCallback = bios_dl_proc;
+    c.lpCallbackData = (LONG_PTR)d;
+    TaskDialogIndirect(&c, NULL, NULL, NULL);
+    if (InterlockedCompareExchange(&d->state, DL_LEFT, DL_RUNNING) == DL_RUNNING)
+    {
+        log_line(L"");
+        log_line(L"The BIOS download is stopped.");
+        return NULL; /* the thread frees it */
+    }
+    uint8_t *b = d->bios;
+    d->bios = NULL;
+    wchar_t failed[1024] = L"";
+    log_line(L"");
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+    {
+        if (!(d->mask & 1 << i) || (!d->path[i][0] && !d->err[i][0]))
+            continue; /* not this one, or not reached */
+        wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
+        wchar_t *path = ngt_widen(d->path[i]);
+        wchar_t *why = ngt_widen(d->err[i]);
+        const int ok = d->path[i][0] && !d->err[i][0];
+        wchar_t *line = ok ? wformat(L"%ls from %ls: %ls", name, site, path)
+                           : wformat(L"%ls: not downloaded: %ls", name, why);
+        log_line(line);
+        if (!ok && !d->cancel)
+        {
+            const size_t l = wcslen(failed);
+            _snwprintf(failed + l, 1023 - l, L"%ls\n\n", line);
+        }
+        if (ok && i == NGT_BIOS_UNI && uni_from)
+            *uni_from = path, path = NULL;
+        free(line);
+        free(why);
+        free(path);
+        free(site);
+        free(name);
+    }
+    if (failed[0])
+    {
+        failed[1023] = 0;
+        wchar_t *text = wformat(L"Not every BIOS file could be downloaded:\n\n%ls", failed);
+        MessageBoxW(app.dlg, text, title, MB_OK | MB_ICONWARNING);
+        free(text);
+    }
+    if (d->cancel)
+        log_line(L"The BIOS download is stopped.");
+    bios_dl_free(d);
+    return b;
+}
+
+/* The BIOS files the card at card lacks: the user is asked, once a session
+ * for a card, and those wanted are downloaded onto it */
+static void ask_card_bios(const char *card)
+{
+    wchar_t *wcard = ngt_widen(card);
+    const int asked = !_wcsicmp(wcard, app.bios_asked);
+    const int missing = asked ? 0 : ngt_bios_missing(card);
+    if (!missing)
+    {
+        free(wcard);
+        return;
+    }
+    wcsncpy(app.bios_asked, wcard, NGT_PATH - 1);
+    wchar_t files[512] = L"";
+    int n = 0;
+    for (int i = 0; i < NGT_BIOS_FILES; i++)
+        if (missing & 1 << i)
+        {
+            wchar_t *name = ngt_widen(ngt_bios_name(i)), *site = ngt_widen(ngt_bios_site(i));
+            const size_t l = wcslen(files);
+            _snwprintf(files + l, 512 - l - 1, L"•  %ls, from %ls\n", name, site);
+            free(name);
+            free(site);
+            n++;
+        }
+    wchar_t *text = wformat(L"picoNeoGeo needs the UniBIOS (uni-bios.rom) to start a game, and sfix.sfix and "
+                            L"sm1.sm1 for the arcade mode (MVS). The SD card in %ls lacks, in \\bios and "
+                            L"\\roms\\neogeo:\n\n%ls\nDownload %ls into \\bios on the card, where updateAll puts "
+                            L"%ls too?",
+                            wcard, files, n > 1 ? L"them" : L"it", n > 1 ? L"them" : L"it");
+    free(wcard);
+    TASKDIALOGCONFIG c;
+    memset(&c, 0, sizeof(c));
+    c.cbSize = sizeof(c);
+    c.hwndParent = app.dlg;
+    c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    c.pszWindowTitle = L"ngoTool";
+    c.pszMainIcon = TD_INFORMATION_ICON;
+    c.pszMainInstruction = L"The SD card lacks Neo Geo BIOS files";
+    c.pszContent = text;
+    c.pszFooterIcon = TD_WARNING_ICON;
+    c.pszFooter = WIDEN(NGT_BIOS_COPYRIGHT);
+    c.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+    c.nDefaultButton = IDYES;
+    int pressed = IDNO;
+    if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, NULL)))
+        pressed = IDNO;
+    free(text);
+    if (pressed == IDYES)
+        free(download_bios(card, missing, L"ngoTool", NULL));
+}
+
+static int is_dir(const wchar_t *path)
+{
+    const DWORD a = path[0] ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+/* At the start, and when another card is chosen. A card picked from the list
+ * or with Browse... is asked about; one the program chose or the user typed
+ * only when it holds /roms/neogeo (a card for picoNeoGeo, not just the first
+ * removable drive or a path half typed). */
+static void check_card_bios(int picked)
+{
+    wchar_t card[NGT_PATH], dir[NGT_PATH + 16];
+    if (!to_card())
+        return;
+    card_path(card, NGT_PATH);
+    _snwprintf(dir, NGT_PATH + 15, L"%ls%lsroms\\neogeo", card,
+               card[0] && card[wcslen(card) - 1] == L'\\' ? L"" : L"\\");
+    dir[NGT_PATH + 15] = 0;
+    if (!is_dir(card) || (!picked && !is_dir(dir)))
+        return;
+    char *c = ngt_narrow(card);
+    if (c)
+        ask_card_bios(c);
+    free(c);
+}
+
+static void convert(void)
+{
+    convert_t *c = (convert_t *)calloc(1, sizeof(convert_t));
+    const int n = checked_count();
+    if (!c || !n)
+    {
+        free(c);
+        return;
+    }
+    c->g = (ngt_game_t *)malloc(sizeof(ngt_game_t) * (size_t)n);
+    c->index = (int *)malloc(sizeof(int) * (size_t)n);
+    destination(&c->card, &c->folder);
+    if (!c->g || !c->index || (!c->card && !c->folder))
+    {
+        free(c->g), free(c->index), free(c->card), free(c->folder), free(c);
+        return;
+    }
+    for (int r = 0; r < app.list.n; r++)
+        if (ListView_GetCheckState(item(IDC_GAMES), r))
+        {
+            c->index[c->n] = r;
+            c->g[c->n++] = app.list.g[r];
+        }
+    if (c->card)
+        ask_card_bios(c->card);
+    app.cancel = 0;
+    app.job = JOB_CONVERT;
+    SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
+    update_buttons();
+    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, convert_worker, c, 0, NULL);
+    if (t)
+        CloseHandle(t);
+    else
+    {
+        app.job = JOB_NONE;
+        update_buttons();
+    }
+}
+
+static void job_done(int job)
+{
+    if (job == JOB_SCAN)
+        app.scanning = 0;
+    else
+        app.job = JOB_NONE;
+    if (app.closing && !busy())
+    {
+        EndDialog(app.dlg, 0);
+        return;
+    }
+    update_buttons();
+    if (job == JOB_CONVERT || app.scan_again)
+    {
+        /* the copies as they are now */
+        app.after_convert |= job == JOB_CONVERT;
+        app.scan_again = 0;
+        start_scan();
+    }
+}
+
+static void close_or_stop(void)
+{
+    if (busy())
+    {
+        InterlockedExchange(&app.cancel, 1);
+        SetDlgItemTextW(app.dlg, IDC_STATUS, L"Stopping...");
+        return;
+    }
+    EndDialog(app.dlg, 0);
+}
+
+/* a file the user picks; 1: out is its path */
+static int open_file(HWND owner, const wchar_t *title, const COMDLG_FILTERSPEC *types, UINT ntypes, wchar_t *out,
+                     int size)
+{
+    IFileOpenDialog *d;
+    int ok = 0;
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)))
+        return 0;
+    IFileOpenDialog_SetFileTypes(d, ntypes, types);
+    IFileOpenDialog_SetTitle(d, title);
+    DWORD opts;
+    IFileOpenDialog_GetOptions(d, &opts);
+    IFileOpenDialog_SetOptions(d, opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+    IShellItem *result;
+    if (SUCCEEDED(IFileOpenDialog_Show(d, owner)) && SUCCEEDED(IFileOpenDialog_GetResult(d, &result)))
+    {
+        wchar_t *path;
+        if (SUCCEEDED(IShellItem_GetDisplayName(result, SIGDN_FILESYSPATH, &path)))
+        {
+            swprintf(out, (size_t)size, L"%ls", path);
+            ok = 1;
+            CoTaskMemFree(path);
+        }
+        IShellItem_Release(result);
+    }
+    IFileOpenDialog_Release(d);
+    return ok;
+}
+
+/* a zip file the user picks; 1: out is its path */
+static int pick_zip(HWND owner, wchar_t *out, int size)
+{
+    static const COMDLG_FILTERSPEC types[] = {{L"Zip files", L"*.zip"}, {L"All files", L"*.*"}};
+    return open_file(owner, L"Choose " WIDEN(NGT_PICTURES_ASSET), types, 2, out, size);
+}
+
+static INT_PTR CALLBACK pictures_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    pictures_t *p = (pictures_t *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+    {
+        p = (pictures_t *)lp;
+        SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)p);
+        if (p->in_folder)
+        {
+            SetDlgItemTextW(dlg, IDC_PIC_INTRO,
+                            L"The carousel pictures released with picoNeoGeo, for \\Metadata\\neogeo in the folder for "
+                            L"the copies. Copy its Metadata folder to the root of the SD card. Pictures you picked or "
+                            L"made yourself are kept.");
+            SetDlgItemTextW(dlg, IDC_PIC_WHERE, L"In the folder:");
+        }
+        wchar_t *tag = ngt_widen(p->tag);
+        wchar_t *text = !p->tag[0]                       ? wformat(L"none")
+                        : !strcmp(p->tag, NGT_LOCAL_TAG) ? wformat(L"from a zip file (%d files)", p->files)
+                                                         : wformat(L"%ls (%d files)", tag, p->files);
+        SetDlgItemTextW(dlg, IDC_PIC_CARD, text);
+        free(text);
+        free(tag);
+        SetDlgItemTextW(dlg, IDC_PIC_LATEST, L"looking it up...");
+        EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
+        latest_t *l = (latest_t *)calloc(1, sizeof(latest_t));
+        HANDLE t = NULL;
+        if (l)
+        {
+            l->dlg = dlg;
+            t = (HANDLE)_beginthreadex(NULL, 0, latest_worker, l, 0, NULL);
+        }
+        if (t)
+            CloseHandle(t);
+        else
+            free(l), SetDlgItemTextW(dlg, IDC_PIC_LATEST, L"cannot be looked up");
+        SetFocus(GetDlgItem(dlg, IDC_PIC_ZIP));
+        return FALSE;
+    }
+
+    case WM_APP_LATEST:
+    {
+        latest_t *l = (latest_t *)lp;
+        if (l->ok)
+        {
+            p->rel = l->rel;
+            p->have_rel = 1;
+            wchar_t *tag = ngt_widen(l->rel.tag);
+            wchar_t *text = wformat(L"%ls (%.1f MB)", tag, l->rel.size / 1048576.0);
+            SetDlgItemTextW(dlg, IDC_PIC_LATEST, text);
+            free(text);
+            text = wformat(strcmp(p->tag, l->rel.tag) ? L"&Install %ls" : L"&Install %ls again", tag);
+            SetDlgItemTextW(dlg, IDOK, text);
+            free(text);
+            free(tag);
+            EnableWindow(GetDlgItem(dlg, IDOK), TRUE);
+            SendMessageW(dlg, DM_SETDEFID, IDOK, 0);
+        }
+        else
+        {
+            wchar_t *err = ngt_widen(l->err);
+            SetDlgItemTextW(dlg, IDC_PIC_LATEST, err);
+            free(err);
+            SendMessageW(dlg, DM_SETDEFID, IDC_PIC_ZIP, 0);
+        }
+        free(l);
+        return TRUE;
+    }
+
+    case WM_COMMAND:
+        switch (LOWORD(wp))
+        {
+        case IDOK:
+            if (p->have_rel)
+            {
+                p->replace = IsDlgButtonChecked(dlg, IDC_PIC_REPLACE) == BST_CHECKED;
+                p->zip[0] = 0;
+                EndDialog(dlg, 1);
+            }
+            return TRUE;
+        case IDC_PIC_ZIP:
+            if (pick_zip(dlg, p->zip, NGT_PATH))
+            {
+                p->replace = IsDlgButtonChecked(dlg, IDC_PIC_REPLACE) == BST_CHECKED;
+                EndDialog(dlg, 1);
+            }
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(dlg, 0);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+/* the Pictures button: its window, then the worker. With the copies to a
+ * folder, the pictures go to that folder's \Metadata\neogeo, which the user
+ * copies to the card's root. */
+static void pictures(void)
+{
+    char *card, *folder;
+    destination(&card, &folder);
+    pictures_t *p = card || folder ? (pictures_t *)calloc(1, sizeof(pictures_t)) : NULL;
+    if (!p)
+    {
+        free(card);
+        free(folder);
+        return;
+    }
+    p->card = card ? card : folder;
+    p->in_folder = !card;
+    p->permille = -1;
+    ngt_pictures_card(p->card, p->tag, sizeof(p->tag), &p->files);
+    if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PICTURES), app.dlg, pictures_proc, (LPARAM)p) != 1)
+    {
+        pictures_free(p);
+        return;
+    }
+    if (p->in_folder)
+    {
+        ngt_stat_t st;
+        if (ngt_stat(p->card, &st) != 0 && ngt_mkdirs(p->card) != 0)
+        {
+            log_line(L"");
+            char line[NGT_PATH + 64];
+            snprintf(line, sizeof(line), "%s: the folder cannot be made", p->card);
+            post_log(NULL, line);
+            SetDlgItemTextW(app.dlg, IDC_STATUS, L"The pictures are not installed: see the log.");
+            pictures_free(p);
+            return;
+        }
+    }
+    else
+        ask_card_bios(p->card);
+    app.cancel = 0;
+    app.job = JOB_PICTURES;
+    SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, 0, 0);
+    update_buttons();
+    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, pictures_worker, p, 0, NULL);
+    if (t)
+        CloseHandle(t);
+    else
+    {
+        pictures_free(p);
+        app.job = JOB_NONE;
+        update_buttons();
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* The picture picker                                                        */
+/* ------------------------------------------------------------------------- */
+
+static void pick_text(pick_t *p, wchar_t *text)
+{
+    if (!PostMessageW(p->dlg, WM_APP_PICK_TEXT, 0, (LPARAM)text))
+        free(text);
+}
+
+static int pick_reading(void *ctx, uint32_t done, uint32_t total)
+{
+    pick_t *p = (pick_t *)ctx;
+    const int pc = total ? (int)((uint64_t)done * 100 / total) : 0;
+    if (pc != p->percent)
+    {
+        p->percent = pc;
+        pick_text(p, wformat(L"Reading the game: %d%%", pc));
+    }
+    return p->stop != 0;
+}
+
+static int pick_frame(void *ctx, int f, const uint16_t *fb)
+{
+    pick_t *p = (pick_t *)ctx;
+    if (p->stop)
+        return 1;
+    pick_frame_t *pf = (pick_frame_t *)malloc(sizeof(pick_frame_t));
+    if (pf)
+    {
+        pf->frame = f;
+        ngt_shrink(fb, pf->pic);
+        for (int y = 0; y < NGT_SHOWN_H; y++)
+            memcpy(pf->shown + y * NGT_SHOWN_W, fb + y * NGT_FB_W + NGT_SHOWN_X, NGT_SHOWN_W * sizeof(uint16_t));
+        if (!PostMessageW(p->dlg, WM_APP_FRAME, 0, (LPARAM)pf))
+            free(pf);
+    }
+    return p->stop != 0;
+}
+
+static unsigned __stdcall pick_worker(void *arg)
+{
+    pick_t *p = (pick_t *)arg;
+    ngo_header_t h;
+    char why[256];
+    wchar_t *end = NULL;
+    pick_text(p, wformat(L"Reading the game..."));
+    uint8_t *copy = ngt_make_memory(&p->g, pick_reading, p, &h, why, sizeof(why));
+    if (!copy && !p->stop)
+    {
+        wchar_t *w = ngt_widen(why);
+        end = wformat(L"The game cannot be read: %ls", w);
+        free(w);
+    }
+    else if (copy && !ngt_run_attract(copy, p->bios, NGT_FIRST_FRAME, NGT_FRAME_STEP, NGT_LAST_FRAME, pick_frame, p))
+        end = wformat(L"The game does not run: its data does not make a cartridge.");
+    free(copy);
+    if (!PostMessageW(p->dlg, WM_APP_PICK_END, 0, (LPARAM)end))
+        free(end);
+    return 0;
+}
+
+/* RGB555 pixels (pw x ph) as a bitmap, each pixel scale x scale */
+static HBITMAP rgb_bitmap(const uint16_t *pic, int pw, int ph, int scale)
+{
+    const int w = pw * scale, h = ph * scale;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h; /* top down */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HDC dc = GetDC(NULL);
+    HBITMAP b = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    ReleaseDC(NULL, dc);
+    if (!b)
+        return NULL;
+    uint32_t *px = (uint32_t *)bits;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            const uint16_t c = pic[(y / scale) * pw + x / scale];
+            const uint32_t r = ((c >> 10) & 31) * 255 / 31, g = ((c >> 5) & 31) * 255 / 31, bl = (c & 31) * 255 / 31;
+            px[y * w + x] = r << 16 | g << 8 | bl;
+        }
+    return b;
+}
+
+/* a picture (NGT_PIC_W x NGT_PIC_H) as a bitmap, each pixel scale x scale */
+static HBITMAP pic_bitmap(const uint16_t *pic, int scale)
+{
+    return rgb_bitmap(pic, NGT_PIC_W, NGT_PIC_H, scale);
+}
+
+static void pick_free(pick_t *p)
+{
+    for (int i = 0; i < p->n; i++)
+        free(p->frames[i]);
+    free(p->frames);
+    if (p->now_bmp)
+        DeleteObject(p->now_bmp);
+    if (p->sel_bmp)
+        DeleteObject(p->sel_bmp);
+    if (p->pop_bmp)
+        DeleteObject(p->pop_bmp);
+    free(p->card);
+    free(p->bios);
+    free(p->bios_from);
+    free(p);
+}
+
+/* the worker stopped, and what it posted that is not taken yet freed */
+static void pick_stop(pick_t *p)
+{
+    if (!p->thread)
+        return;
+    InterlockedExchange(&p->stop, 1);
+    WaitForSingleObject(p->thread, INFINITE);
+    CloseHandle(p->thread);
+    p->thread = NULL;
+    MSG m;
+    while (PeekMessageW(&m, p->dlg, WM_APP_FRAME, WM_APP_PICK_END, PM_REMOVE))
+        free((void *)m.lParam);
+}
+
+static int pick_dpi(void)
+{
+    HDC dc = GetDC(NULL);
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(NULL, dc);
+    return dpi;
+}
+
+/* --- The frames large: the one selected beside the grid, the one the mouse rests on in a popup --- */
+
+#define POP_WAIT 500 /* ms the mouse rests on a frame before its popup shows */
+static const wchar_t pop_class[] = L"ngoToolFramePopup";
+
+static void frame_label(const pick_t *p, int i, wchar_t *out, size_t n)
+{
+    const int on_card = p->has_now && !memcmp(p->frames[i]->pic, p->now, sizeof(p->now));
+    swprintf(out, n, L"%.1f s%ls", p->frames[i]->frame / NGT_FRAME_RATE, on_card ? L", on the card" : L"");
+}
+
+/* the frame selected in the grid shown large (sel -1: none) */
+static void pick_select(pick_t *p, int sel)
+{
+    if (!p || sel == p->sel || sel >= p->n)
+        return;
+    p->sel = sel;
+    if (p->sel_bmp)
+        DeleteObject(p->sel_bmp);
+    p->sel_bmp = sel >= 0 ? rgb_bitmap(p->frames[sel]->shown, NGT_SHOWN_W, NGT_SHOWN_H, p->scale) : NULL;
+    wchar_t text[96] = L"Selected:";
+    if (sel >= 0)
+    {
+        wchar_t label[64];
+        frame_label(p, sel, label, 64);
+        swprintf(text, 96, L"Selected: %ls", label);
+    }
+    SetDlgItemTextW(p->dlg, IDC_PK_SEL_LABEL, text);
+    InvalidateRect(GetDlgItem(p->dlg, IDC_PK_SEL), NULL, FALSE);
+}
+
+static void sel_draw(const pick_t *p, const DRAWITEMSTRUCT *di)
+{
+    FillRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
+    RECT r = di->rcItem;
+    InflateRect(&r, -1, -1);
+    if (p->sel_bmp)
+    {
+        HDC mem = CreateCompatibleDC(di->hDC);
+        HGDIOBJ old = SelectObject(mem, p->sel_bmp);
+        BitBlt(di->hDC, r.left, r.top, NGT_SHOWN_W * p->scale, NGT_SHOWN_H * p->scale, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        return;
+    }
+    FillRect(di->hDC, &r, GetSysColorBrush(COLOR_BTNFACE));
+    static const wchar_t hint[] = L"Click a frame to see it here, or rest the mouse pointer on one.";
+    HGDIOBJ font = SelectObject(di->hDC, (HFONT)SendMessageW(p->dlg, WM_GETFONT, 0, 0));
+    SetBkMode(di->hDC, TRANSPARENT);
+    SetTextColor(di->hDC, GetSysColor(COLOR_GRAYTEXT));
+    InflateRect(&r, -8, -8);
+    RECT t = r; /* its height for the width, then centred */
+    DrawTextW(di->hDC, hint, -1, &t, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+    const int th = t.bottom - t.top;
+    t = r;
+    t.top += (r.bottom - r.top - th) / 2;
+    DrawTextW(di->hDC, hint, -1, &t, DT_CENTER | DT_WORDBREAK);
+    SelectObject(di->hDC, font);
+}
+
+static LRESULT CALLBACK pop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    pick_t *p = (pick_t *)GetWindowLongPtrW(w, GWLP_USERDATA);
+    switch (msg)
+    {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT; /* the mouse goes on to the grid below */
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        RECT c;
+        GetClientRect(w, &c);
+        if (p && p->pop_bmp && p->pop_item >= 0 && p->pop_item < p->n)
+        {
+            const int iw = NGT_SHOWN_W * p->pop_scale, ih = NGT_SHOWN_H * p->pop_scale;
+            HDC mem = CreateCompatibleDC(dc);
+            HGDIOBJ old = SelectObject(mem, p->pop_bmp);
+            BitBlt(dc, 0, 0, iw, ih, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+            RECT strip = {0, ih, c.right, c.bottom};
+            FillRect(dc, &strip, GetSysColorBrush(COLOR_INFOBK));
+            wchar_t label[64];
+            frame_label(p, p->pop_item, label, 64);
+            HGDIOBJ font = SelectObject(dc, (HFONT)SendMessageW(p->dlg, WM_GETFONT, 0, 0));
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
+            DrawTextW(dc, label, -1, &strip, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, font);
+        }
+        EndPaint(w, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static void pop_create(pick_t *p)
+{
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = pop_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = pop_class;
+    RegisterClassExW(&wc); /* the second time: already there */
+    /* owned by the picker: goes with it */
+    p->pop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, pop_class, L"", WS_POPUP | WS_BORDER,
+                             0, 0, 0, 0, p->dlg, NULL, GetModuleHandleW(NULL), NULL);
+    if (p->pop)
+        SetWindowLongPtrW(p->pop, GWLP_USERDATA, (LONG_PTR)p);
+}
+
+static void pop_hide(pick_t *p)
+{
+    if (p->pop && p->pop_item >= 0)
+        ShowWindow(p->pop, SW_HIDE);
+    p->pop_item = -1;
+}
+
+/* frame i, the mouse resting on it in the grid, shown twice as large as the
+ * one selected (smaller when the screen is too small): beside it, else
+ * below or above it, within the screen */
+static void pop_show(pick_t *p, int i)
+{
+    if (!p->pop || i < 0 || i >= p->n || i == p->pop_item)
+        return;
+    HWND lv = GetDlgItem(p->dlg, IDC_PK_FRAMES);
+    RECT it;
+    if (!ListView_GetItemRect(lv, i, &it, LVIR_BOUNDS))
+        return;
+    MapWindowPoints(lv, NULL, (POINT *)&it, 2);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromRect(&it, MONITOR_DEFAULTTONEAREST), &mi))
+        return;
+    const RECT wa = mi.rcWork;
+    HDC dc = GetDC(p->pop);
+    HGDIOBJ font = SelectObject(dc, (HFONT)SendMessageW(p->dlg, WM_GETFONT, 0, 0));
+    TEXTMETRICW tm;
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, font);
+    ReleaseDC(p->pop, dc);
+    const int strip = tm.tmHeight + tm.tmHeight / 2, bx = 2 * GetSystemMetrics(SM_CXBORDER),
+              by = 2 * GetSystemMetrics(SM_CYBORDER), gap = tm.tmAveCharWidth;
+    int k = 2 * p->scale;
+    while (k > 1 && (NGT_SHOWN_W * k + bx > wa.right - wa.left || NGT_SHOWN_H * k + strip + by > wa.bottom - wa.top))
+        k--;
+    const int w = NGT_SHOWN_W * k + bx, h = NGT_SHOWN_H * k + strip + by;
+    int x, y;
+    if (it.right + gap + w <= wa.right || it.left - gap - w >= wa.left)
+    {
+        x = it.right + gap + w <= wa.right ? it.right + gap : it.left - gap - w;
+        y = (it.top + it.bottom - h) / 2;
+    }
+    else
+    {
+        x = (it.left + it.right - w) / 2;
+        y = it.bottom + gap + h <= wa.bottom ? it.bottom + gap : it.top - gap - h;
+    }
+    x = x + w > wa.right ? wa.right - w : x;
+    x = x < wa.left ? wa.left : x;
+    y = y + h > wa.bottom ? wa.bottom - h : y;
+    y = y < wa.top ? wa.top : y;
+    if (p->pop_bmp)
+        DeleteObject(p->pop_bmp);
+    p->pop_bmp = rgb_bitmap(p->frames[i]->shown, NGT_SHOWN_W, NGT_SHOWN_H, k);
+    p->pop_scale = k;
+    p->pop_item = i;
+    SetWindowPos(p->pop, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(p->pop, NULL, FALSE);
+}
+
+/* the frame under the point (the grid's client coordinates), -1: none */
+static int frame_at(HWND lv, LPARAM lp)
+{
+    LVHITTESTINFO h;
+    memset(&h, 0, sizeof(h));
+    h.pt.x = (short)LOWORD(lp);
+    h.pt.y = (short)HIWORD(lp);
+    const int i = ListView_HitTest(lv, &h);
+    return i >= 0 && (h.flags & LVHT_ONITEM) ? i : -1;
+}
+
+/* The grid: the mouse resting on a frame shows its popup; moving off it, a
+ * click, a key, the wheel or scrolling hides it */
+static LRESULT CALLBACK frames_proc(HWND lv, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
+{
+    pick_t *p = (pick_t *)ref;
+    switch (msg)
+    {
+    case WM_MOUSEMOVE:
+    {
+        TRACKMOUSEEVENT t;
+        t.cbSize = sizeof(t);
+        t.dwFlags = TME_HOVER | TME_LEAVE;
+        t.hwndTrack = lv;
+        t.dwHoverTime = POP_WAIT;
+        TrackMouseEvent(&t);
+        if (p->pop_item >= 0 && frame_at(lv, lp) != p->pop_item)
+            pop_hide(p);
+        break;
+    }
+    case WM_MOUSEHOVER:
+        pop_show(p, frame_at(lv, lp));
+        break;
+    case WM_MOUSELEAVE:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MOUSEWHEEL:
+    case WM_KEYDOWN:
+    case WM_VSCROLL:
+        pop_hide(p);
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(lv, frames_proc, id);
+        break;
+    }
+    return DefSubclassProc(lv, msg, wp, lp);
+}
+
+/* the controls placed for the window's size: on the left the picture on the
+ * card and below it the frame selected, large; the frames' grid filling the
+ * rest */
+static void pick_layout(pick_t *p)
+{
+    HWND dlg = p->dlg;
+    RECT c, u = {7, 8, 90, 14}, v = {4, 0, 53, 0};
+    GetClientRect(dlg, &c);
+    MapDialogRect(dlg, &u); /* margin, a line of text, the button's width and height */
+    MapDialogRect(dlg, &v); /* the gap, Cancel's width */
+    const int m = u.left, line = u.top, bw = u.right, bh = u.bottom, gap = v.left, cw = v.right;
+    const int pw = NGT_PIC_W * p->scale + 2, ph = NGT_PIC_H * p->scale + 2;
+    const int lw = NGT_SHOWN_W * p->scale + 2, lh = NGT_SHOWN_H * p->scale + 2;
+    const int W = c.right, H = c.bottom, top = m + 2 * line + gap * 2;
+    const int gx = m + lw + 2 * m, by = H - m - bh, sy = top + line + gap + ph + 3 * gap;
+    p->need_h = sy + line + gap + lh + 2 * gap + bh + m;
+    HDWP d = BeginDeferWindowPos(9);
+#define PLACE(id, x, y, w, h)                                                                                         \
+    if (d)                                                                                                             \
+    d = DeferWindowPos(d, GetDlgItem(dlg, id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+    PLACE(IDC_PK_INFO, m, m, W - 2 * m, 2 * line + gap);
+    PLACE(IDC_PK_NOW_LABEL, m, top, lw, line);
+    PLACE(IDC_PK_NOW, m, top + line + gap, pw, ph);
+    PLACE(IDC_PK_SEL_LABEL, m, sy, lw, line);
+    PLACE(IDC_PK_SEL, m, sy + line + gap, lw, lh);
+    PLACE(IDC_PK_FRAMES, gx, top, W - gx - m, by - gap * 2 - top);
+    PLACE(IDC_PK_STATUS, m, by + (bh - line) / 2, W - 2 * m - bw - cw - 3 * gap, line);
+    PLACE(IDOK, W - m - cw - gap - bw, by, bw, bh);
+    PLACE(IDCANCEL, W - m - cw, by, cw, bh);
+#undef PLACE
+    if (d)
+        EndDeferWindowPos(d);
+}
+
+static void pick_init(pick_t *p, HWND dlg)
+{
+    p->dlg = dlg;
+    p->picked = -1;
+    p->percent = -1;
+    p->sel = -1;
+    p->pop_item = -1;
+    const int dpi = pick_dpi();
+    p->scale = (dpi + 48) / 96 < 1 ? 1 : (dpi + 48) / 96;
+    wchar_t *title = ngt_widen(p->g.title[0] ? p->g.title : p->g.set), *set = ngt_widen(p->g.set);
+    wchar_t *text = wformat(L"%ls (%ls): its attract mode from power on, a frame every half second for two minutes, "
+                            L"each as the carousel shows it. Click a frame to see it larger on the left, or rest "
+                            L"the mouse pointer on it. Pick the one for its picture. UniBIOS: %ls",
+                            title, set, p->bios_from);
+    SetDlgItemTextW(dlg, IDC_PK_INFO, text);
+    free(text);
+    text = wformat(L"Pick a carousel picture: %ls", title);
+    SetWindowTextW(dlg, text);
+    free(text);
+    free(title);
+    free(set);
+    /* the picture on the card now */
+    size_t len = 0;
+    uint8_t *f = ngt_pictures_get(p->card, p->g.set, &len);
+    if (f && len == NGT_PIC_FILE && f[0] == NGT_PIC_W && f[1] == 0 && f[2] == NGT_PIC_H && f[3] == 0)
+    {
+        for (int i = 0; i < NGT_PIC_W * NGT_PIC_H; i++)
+            p->now[i] = (uint16_t)(f[4 + 2 * i] | f[5 + 2 * i] << 8);
+        p->has_now = 1;
+        p->now_bmp = pic_bitmap(p->now, p->scale);
+    }
+    free(f);
+    /* the grid of frames */
+    HWND lv = GetDlgItem(dlg, IDC_PK_FRAMES);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_DOUBLEBUFFER);
+    p->images = ImageList_Create(NGT_PIC_W * p->scale, NGT_PIC_H * p->scale, ILC_COLOR32, 0, 64);
+    ListView_SetImageList(lv, p->images, LVSIL_NORMAL); /* the list view destroys it */
+    const int sx = MulDiv(16, dpi, 96), sy = MulDiv(34, dpi, 96);
+    ListView_SetIconSpacing(lv, NGT_PIC_W * p->scale + sx, NGT_PIC_H * p->scale + sy);
+    SetWindowSubclass(lv, frames_proc, 1, (DWORD_PTR)p);
+    pop_create(p);
+    EnableWindow(GetDlgItem(dlg, IDOK), FALSE);
+    /* room for five columns of frames, within the screen */
+    RECT wr, cr, work;
+    GetWindowRect(dlg, &wr);
+    GetClientRect(dlg, &cr);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    pick_layout(p); /* need_h */
+    const int frame_h = wr.bottom - wr.top - cr.bottom;
+    p->min_track.x = wr.right - wr.left;
+    p->min_track.y = wr.bottom - wr.top;
+    if (p->min_track.y < frame_h + p->need_h) /* the preview whole, within the screen */
+        p->min_track.y = frame_h + p->need_h < work.bottom - work.top ? frame_h + p->need_h : work.bottom - work.top;
+    RECT u = {7, 0, 0, 0};
+    MapDialogRect(dlg, &u);
+    const int want_w = (wr.right - wr.left - cr.right) + 4 * u.left + NGT_SHOWN_W * p->scale + 2 +
+                       5 * (NGT_PIC_W * p->scale + sx) + GetSystemMetrics(SM_CXVSCROLL) + 8;
+    const int want_h = p->min_track.y;
+    int w = want_w < work.right - work.left ? want_w : work.right - work.left;
+    int h = want_h < work.bottom - work.top ? want_h : work.bottom - work.top;
+    if (w < p->min_track.x)
+        w = p->min_track.x;
+    if (h < p->min_track.y)
+        h = p->min_track.y;
+    SetWindowPos(dlg, NULL, work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2, w,
+                 h, SWP_NOZORDER);
+    pick_layout(p);
+    SetFocus(lv);
+    p->thread = (HANDLE)_beginthreadex(NULL, 0, pick_worker, p, 0, NULL);
+    if (!p->thread)
+        SetDlgItemTextW(dlg, IDC_PK_STATUS, L"The game cannot be run (no thread).");
+}
+
+static void pick_add(pick_t *p, pick_frame_t *pf)
+{
+    if (p->n == p->cap)
+    {
+        const int cap = p->cap ? 2 * p->cap : 256;
+        pick_frame_t **f = (pick_frame_t **)realloc(p->frames, (size_t)cap * sizeof(*f));
+        if (!f)
+        {
+            free(pf);
+            return;
+        }
+        p->frames = f;
+        p->cap = cap;
+    }
+    HBITMAP b = pic_bitmap(pf->pic, p->scale);
+    const int image = b ? ImageList_Add(p->images, b, NULL) : -1;
+    if (b)
+        DeleteObject(b);
+    p->frames[p->n] = pf;
+    wchar_t label[64];
+    frame_label(p, p->n, label, 64);
+    LVITEMW it;
+    memset(&it, 0, sizeof(it));
+    it.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
+    it.iItem = p->n;
+    it.pszText = label;
+    it.iImage = image;
+    it.lParam = p->n;
+    p->n++;
+    SendMessageW(GetDlgItem(p->dlg, IDC_PK_FRAMES), LVM_INSERTITEMW, 0, (LPARAM)&it);
+    wchar_t status[96];
+    swprintf(status, 96, L"Running its attract mode: %d s of %d s", (int)(pf->frame / NGT_FRAME_RATE),
+             (int)(NGT_LAST_FRAME / NGT_FRAME_RATE));
+    SetDlgItemTextW(p->dlg, IDC_PK_STATUS, status);
+}
+
+static void pick_close(pick_t *p, int use)
+{
+    const int sel = ListView_GetNextItem(GetDlgItem(p->dlg, IDC_PK_FRAMES), -1, LVNI_SELECTED);
+    if (use && (sel < 0 || sel >= p->n))
+        return;
+    pick_stop(p);
+    pop_hide(p);
+    p->picked = use ? sel : -1;
+    EndDialog(p->dlg, use);
+}
+
+static INT_PTR CALLBACK pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    pick_t *p = (pick_t *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+        p = (pick_t *)lp;
+        SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)p);
+        pick_init(p, dlg);
+        return FALSE; /* the focus is set */
+
+    case WM_APP_FRAME:
+        pick_add(p, (pick_frame_t *)lp);
+        return TRUE;
+
+    case WM_APP_PICK_TEXT:
+        SetDlgItemTextW(dlg, IDC_PK_STATUS, (wchar_t *)lp);
+        free((void *)lp);
+        return TRUE;
+
+    case WM_APP_PICK_END:
+        p->ran = 1;
+        if (lp)
+            SetDlgItemTextW(dlg, IDC_PK_STATUS, (wchar_t *)lp);
+        else
+            SetDlgItemTextW(dlg, IDC_PK_STATUS, p->n ? L"Pick a frame: it is written to the card as the game's picture."
+                                                     : L"The game showed no frames.");
+        free((void *)lp);
+        return TRUE;
+
+    case WM_DRAWITEM:
+    {
+        const DRAWITEMSTRUCT *di = (const DRAWITEMSTRUCT *)lp;
+        if (p && di->CtlID == IDC_PK_SEL)
+        {
+            sel_draw(p, di);
+            return TRUE;
+        }
+        if (!p || di->CtlID != IDC_PK_NOW)
+            break;
+        FillRect(di->hDC, &di->rcItem, GetSysColorBrush(COLOR_3DSHADOW));
+        if (p->now_bmp)
+        {
+            HDC mem = CreateCompatibleDC(di->hDC);
+            HGDIOBJ old = SelectObject(mem, p->now_bmp);
+            BitBlt(di->hDC, di->rcItem.left + 1, di->rcItem.top + 1, NGT_PIC_W * p->scale, NGT_PIC_H * p->scale, mem, 0, 0,
+                   SRCCOPY);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+        }
+        else
+        {
+            RECT r = di->rcItem;
+            InflateRect(&r, -1, -1);
+            FillRect(di->hDC, &r, GetSysColorBrush(COLOR_BTNFACE));
+            SetBkMode(di->hDC, TRANSPARENT);
+            SetTextColor(di->hDC, GetSysColor(COLOR_GRAYTEXT));
+            DrawTextW(di->hDC, L"none", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        return TRUE;
+    }
+
+    case WM_NOTIFY:
+    {
+        const NMHDR *nh = (const NMHDR *)lp;
+        if (nh->idFrom != IDC_PK_FRAMES)
+            break;
+        if (nh->code == LVN_ITEMCHANGED)
+        {
+            const int sel = ListView_GetNextItem(nh->hwndFrom, -1, LVNI_SELECTED);
+            EnableWindow(GetDlgItem(dlg, IDOK), sel >= 0);
+            pick_select(p, sel);
+        }
+        else if (nh->code == NM_DBLCLK && ((const NMITEMACTIVATE *)lp)->iItem >= 0)
+            pick_close(p, 1);
+        break;
+    }
+
+    case WM_COMMAND:
+        switch (LOWORD(wp))
+        {
+        case IDOK:
+            pick_close(p, 1);
+            return TRUE;
+        case IDCANCEL:
+            pick_close(p, 0);
+            return TRUE;
+        }
+        break;
+
+    case WM_SIZE:
+        if (p)
+        {
+            pop_hide(p);
+            pick_layout(p);
+        }
+        return TRUE;
+
+    case WM_GETMINMAXINFO:
+        if (p)
+            ((MINMAXINFO *)lp)->ptMinTrackSize = p->min_track;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* No UniBIOS on the card or beside the games: what to do */
+enum { BIOS_DOWNLOAD = 101, BIOS_CHOOSE = 102 };
+static int ask_bios(void)
+{
+    static const TASKDIALOG_BUTTON buttons[] = {
+        {BIOS_DOWNLOAD, L"Download it onto the SD card\n"
+                        L"The Universe BIOS 4.0 from its author's site (" NGT_UNIBIOS_SITE_W L"), the file updateAll "
+                        L"installs, with the MVS's sfix.sfix and sm1.sm1 when the card lacks them. They go to "
+                        L"\\bios, where picoNeoGeo uses them too."},
+        {BIOS_CHOOSE, L"Choose the file\nuni-bios.rom, or a zip that holds it, such as uni-bios-40.zip."},
+    };
+    TASKDIALOGCONFIG c;
+    memset(&c, 0, sizeof(c));
+    c.cbSize = sizeof(c);
+    c.hwndParent = app.dlg;
+    c.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    c.pszWindowTitle = L"Pick a carousel picture";
+    c.pszMainIcon = TD_INFORMATION_ICON;
+    c.pszMainInstruction = L"The Neo Geo UniBIOS is needed";
+    c.pszContent = L"To pick a picture, ngoTool plays the game's demo as picoNeoGeo does, with the Universe BIOS "
+                   L"(uni-bios.rom). It is not on the SD card, in \\bios or \\roms\\neogeo, nor beside your games.";
+    c.pszFooterIcon = TD_WARNING_ICON;
+    c.pszFooter = WIDEN(NGT_BIOS_COPYRIGHT);
+    c.pButtons = buttons;
+    c.cButtons = 2;
+    c.nDefaultButton = BIOS_DOWNLOAD;
+    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    int pressed = IDCANCEL;
+    if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, NULL)))
+        return IDCANCEL;
+    return pressed;
+}
+
+/* The UniBIOS for p's game: on the card or beside the games, the file chosen
+ * before (this session), else what the user says: downloaded onto the card,
+ * or a file chosen. NULL: none. */
+static uint8_t *pick_bios(pick_t *p)
+{
+    char from[NGT_PATH] = "";
+    uint8_t *b = ngt_find_bios(p->card, p->g.path, from, sizeof(from));
+    if (!b)
+    {
+        wchar_t src[NGT_PATH];
+        field_path(IDC_SRC, src, NGT_PATH);
+        char *s = src[0] ? ngt_narrow(src) : NULL;
+        if (s)
+            b = ngt_bios_in(s, 0, from, sizeof(from));
+        free(s);
+    }
+    if (b)
+    {
+        p->bios_from = ngt_widen(from);
+        return b;
+    }
+    if (app.bios[0])
+    {
+        char *path = ngt_narrow(app.bios);
+        b = ngt_bios_file(path);
+        free(path);
+        if (b)
+        {
+            p->bios_from = wformat(L"%ls", app.bios);
+            return b;
+        }
+        app.bios[0] = 0;
+    }
+    for (;;)
+    {
+        const int choice = ask_bios();
+        if (choice == BIOS_DOWNLOAD)
+        {
+            const int missing = ngt_bios_missing(p->card) | 1 << NGT_BIOS_UNI;
+            if ((b = download_bios(p->card, missing, L"Pick a carousel picture", &p->bios_from)) != NULL)
+                return b;
+            continue;
+        }
+        if (choice != BIOS_CHOOSE)
+            return NULL;
+        static const COMDLG_FILTERSPEC types[] = {{L"The UniBIOS (uni-bios.rom, or its zip)", L"*.rom;*.zip"},
+                                                  {L"All files", L"*.*"}};
+        while (!b && open_file(app.dlg, L"Choose the UniBIOS (uni-bios.rom, or its zip)", types, 2, app.bios, NGT_PATH))
+        {
+            char *path = ngt_narrow(app.bios);
+            b = ngt_bios_file(path);
+            free(path);
+            if (!b)
+            {
+                MessageBoxW(app.dlg,
+                            L"That is not the UniBIOS: uni-bios.rom (128 KB), or a zip holding it, such as "
+                            L"uni-bios-40.zip.",
+                            L"Pick a carousel picture", MB_OK | MB_ICONWARNING);
+                app.bios[0] = 0;
+            }
+        }
+        if (b)
+        {
+            p->bios_from = wformat(L"%ls", app.bios);
+            return b;
+        }
+    }
+}
+
+/* the Pick carousel picture button: the selected game's picker, then its picture
+ * onto the card */
+static void pick_picture(void)
+{
+    const int r = ListView_GetNextItem(item(IDC_GAMES), -1, LVNI_SELECTED);
+    wchar_t card[NGT_PATH] = L"";
+    if (to_card())
+        card_path(card, NGT_PATH);
+    if (r < 0 || r >= app.list.n || !card[0])
+        return;
+    pick_t *p = (pick_t *)calloc(1, sizeof(pick_t));
+    if (!p)
+        return;
+    p->g = app.list.g[r];
+    p->card = ngt_narrow(card);
+    if (!(p->bios = pick_bios(p)))
+    {
+        pick_free(p);
+        return;
+    }
+    if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_PICK), app.dlg, pick_proc, (LPARAM)p) == 1 &&
+        p->picked >= 0)
+    {
+        const pick_frame_t *f = p->frames[p->picked];
+        char line[256], err[512];
+        snprintf(line, sizeof(line), "%s: the picture of frame %d (%.1f s)", p->g.set, f->frame,
+                 f->frame / NGT_FRAME_RATE);
+        log_line(L"");
+        post_log(NULL, line);
+        const int n = ngt_picker_write(p->card, &p->g, f->pic, post_log, NULL, err, sizeof(err));
+        if (n < 0)
+            post_log(NULL, err);
+        wchar_t *set = ngt_widen(p->g.set);
+        wchar_t *text = n < 0 ? wformat(L"The picture of %ls is not written: see the log.", set)
+                              : wformat(L"The picture of %ls is on the card.", set);
+        SetDlgItemTextW(app.dlg, IDC_STATUS, text);
+        free(text);
+        free(set);
+    }
+    pick_free(p);
+}
+
+static void browse(int field, const wchar_t *title)
+{
+    IFileOpenDialog *d;
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)))
+        return;
+    DWORD opts;
+    IFileOpenDialog_GetOptions(d, &opts);
+    IFileOpenDialog_SetOptions(d, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    IFileOpenDialog_SetTitle(d, title);
+    wchar_t current[NGT_PATH];
+    if (field == IDC_CARD)
+        card_path(current, NGT_PATH);
+    else
+        field_path(field, current, NGT_PATH);
+    IShellItem *folder;
+    if (*current && SUCCEEDED(SHCreateItemFromParsingName(current, NULL, &IID_IShellItem, (void **)&folder)))
+    {
+        IFileOpenDialog_SetFolder(d, folder);
+        IShellItem_Release(folder);
+    }
+    IShellItem *result;
+    if (SUCCEEDED(IFileOpenDialog_Show(d, app.dlg)) && SUCCEEDED(IFileOpenDialog_GetResult(d, &result)))
+    {
+        wchar_t *path;
+        if (SUCCEEDED(IShellItem_GetDisplayName(result, SIGDN_FILESYSPATH, &path)))
+        {
+            SetDlgItemTextW(app.dlg, field, path); /* an edit field's change notification starts a scan */
+            CoTaskMemFree(path);
+            if (field == IDC_CARD) /* a combo box sends none for text set by the program */
+            {
+                app.card_changed = 1;
+                app.card_picked = 1;
+                SetTimer(app.dlg, TIMER_SCAN, 1, NULL);
+            }
+        }
+        IShellItem_Release(result);
+    }
+    IFileOpenDialog_Release(d);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Tooltips of the buttons                                                   */
+/* ------------------------------------------------------------------------- */
+
+static const struct
+{
+    int id;
+    const wchar_t *text;
+} tip_text[] = {
+    {IDC_SRC_BROWSE, L"Choose the folder that holds your Neo Geo games."},
+    {IDC_CARD_BROWSE, L"Choose the root of the SD card, such as F:\\."},
+    {IDC_FOLDER_BROWSE,
+     L"Choose a folder for the copies. Copy its folders to \\roms\\neogeo on the card afterwards."},
+    {IDC_SHOW_HELP, L"How ngoTool works (F1)."},
+    {IDC_PICK, L"Play the selected game's demo and choose a frame as its picture in the carousel. Select a game, "
+               L"with Copies to the SD card chosen."},
+    {IDC_PICTURES, L"Download the carousel pictures released with picoNeoGeo and install them on the SD card, or in "
+                   L"the folder for the copies. Pictures you picked or made yourself are kept."},
+    {IDOK, L"Make the copies (.NGO) of the ticked games."},
+    {IDCANCEL, L"Close ngoTool. While a conversion or a download runs, stop it."},
+};
+#define NTIPS ((int)(sizeof(tip_text) / sizeof(tip_text[0])))
+#define TIP_RECT 0x10000 /* + the button's id: the tool for its rectangle in the window */
+
+static HWND tips;
+
+/* Each button has two tools: the button itself, which gets the mouse while
+ * it is enabled, and its rectangle in the window, which gets it while the
+ * button is disabled (a disabled window passes the mouse to its parent). */
+static void tip_rects(void)
+{
+    for (int i = 0; tips && i < NTIPS; i++)
+    {
+        TTTOOLINFOW ti;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize = sizeof(ti);
+        ti.hwnd = app.dlg;
+        ti.uId = TIP_RECT + tip_text[i].id;
+        GetWindowRect(item(tip_text[i].id), &ti.rect);
+        MapWindowPoints(NULL, app.dlg, (POINT *)&ti.rect, 2);
+        SendMessageW(tips, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    }
+}
+
+static void add_tips(void)
+{
+    tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                           CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, app.dlg, NULL,
+                           GetModuleHandleW(NULL), NULL);
+    if (!tips)
+        return;
+    RECT w = {0, 0, 200, 0}; /* the width of a tip, in dialog units */
+    MapDialogRect(app.dlg, &w);
+    SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, w.right);
+    SendMessageW(tips, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000);
+    for (int i = 0; i < NTIPS; i++)
+    {
+        TTTOOLINFOW ti;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = app.dlg;
+        ti.uId = (UINT_PTR)item(tip_text[i].id);
+        ti.lpszText = (LPWSTR)tip_text[i].text;
+        SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        ti.uFlags = TTF_SUBCLASS;
+        ti.uId = TIP_RECT + tip_text[i].id;
+        SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    }
+    tip_rects();
+}
+
+static void layout(void)
+{
+    RECT rc;
+    GetClientRect(app.dlg, &rc);
+    const int dx = rc.right - app.client0.cx, dy = rc.bottom - app.client0.cy;
+    HDWP dwp = BeginDeferWindowPos(NANCHORS);
+    for (int i = 0; i < NANCHORS && dwp; i++)
+    {
+        const RECT r = app.rects[i];
+        int x = r.left, y = r.top, w = r.right - r.left, h = r.bottom - r.top;
+        if (anchors[i].how & MOVE_X)
+            x += dx;
+        if (anchors[i].how & MOVE_Y)
+            y += dy;
+        if (anchors[i].how & GROW_X)
+            w += dx;
+        if (anchors[i].how & GROW_Y)
+            h += dy;
+        if (anchors[i].id == IDC_CARD)
+            h += 200; /* a combo box's height includes its list */
+        dwp = DeferWindowPos(dwp, item(anchors[i].id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (dwp)
+        EndDeferWindowPos(dwp);
+    /* the title column takes what the others and a scroll bar leave */
+    HWND lv = item(IDC_GAMES);
+    RECT lr;
+    GetWindowRect(lv, &lr);
+    int rest = lr.right - lr.left - 2 * GetSystemMetrics(SM_CXEDGE) - GetSystemMetrics(SM_CXVSCROLL);
+    for (int c = 0; c < 6; c++)
+        if (c != 1)
+            rest -= ListView_GetColumnWidth(lv, c);
+    ListView_SetColumnWidth(lv, 1, rest > 80 ? rest : 80);
+    tip_rects();
+}
+
+static void init_list(void)
+{
+    HWND lv = item(IDC_GAMES);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    static const struct
+    {
+        const wchar_t *name;
+        int width, right;
+    } cols[] = {{L"Set", 90, 0}, {L"Game", 200, 0}, {L"Year", 40, 0}, {L"From", 95, 0}, {L"Size", 65, 1},
+                {L"Copy", 85, 0}};
+    HDC dc = GetDC(NULL);
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(NULL, dc);
+    for (int c = 0; c < 6; c++)
+    {
+        LVCOLUMNW col = {0};
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+        col.pszText = (LPWSTR)cols[c].name;
+        col.cx = MulDiv(cols[c].width, dpi, 96);
+        col.fmt = cols[c].right ? LVCFMT_RIGHT : LVCFMT_LEFT;
+        SendMessageW(lv, LVM_INSERTCOLUMNW, (WPARAM)c, (LPARAM)&col);
+    }
+}
+
+/* The help window's text */
+static const wchar_t help_text[] =
+    L"WHAT NGOTOOL DOES\r\n"
+    L"picoNeoGeo plays a game from an optimized copy of it, a .NGO file. When a game has none, the board makes it "
+    L"the first time the game is started, which takes up to two minutes for the largest games. ngoTool makes these "
+    L"copies on a PC instead, for all your games at once.\r\n"
+    L"\r\n"
+    L"CONVERTING YOUR GAMES\r\n"
+    L"1.  Games in: the folder that holds your Neo Geo games. When it is empty and the SD card is in the PC, the "
+    L"card's \\roms\\neogeo folder is chosen for you.\r\n"
+    L"2.  Where the copies go:\r\n"
+    L"     \u2022  Copies to the SD card: the root of the card, such as F:\\. Each copy goes to "
+    L"\\roms\\neogeo\\<set>\\<set>.NGO.\r\n"
+    L"     \u2022  Copies to a folder: each copy goes to <folder>\\<set>\\<set>.NGO. Copy those folders to "
+    L"\\roms\\neogeo on the card afterwards, and the Metadata folder, if Install carousel pictures... made one "
+    L"there, to the root of the card.\r\n"
+    L"3.  Tick the games to convert, or Select all, and press Convert. The log shows what was made.\r\n"
+    L"\r\n"
+    L"The board lists a game from its copy and starts it without converting. The game's own files may stay on the "
+    L"card.\r\n"
+    L"\r\n"
+    L"GAMES IT TAKES\r\n"
+    L"\u2022  MAME sets: zips or unpacked folders named as MAME names the set (kof98.zip). Merged and split sets "
+    L"are both taken; a clone needs its parent beside it.\r\n"
+    L"\u2022  NeoSD .neo files.\r\n"
+    L"\u2022  Darksoft and MiSTer folders (prom, crom0, vroma0, ...).\r\n"
+    L"\u2022  Homebrew zips with their own neogeo.xml.\r\n"
+    L"The encrypted MAME sets of most cartridges from 1999 on (KOF '99 to 2003, Garou, Metal Slug 3 to 5, SNK vs. "
+    L"Capcom) cannot be converted: use their Darksoft, MiSTer or NeoSD version instead. The BIOS is not needed for "
+    L"converting.\r\n"
+    L"\r\n"
+    L"THE LIST OF GAMES\r\n"
+    L"Set is the game's MAME name, the name of its copy. From is the form ngoTool found it in. Copy says what is "
+    L"to be done:\r\n"
+    L"     \u2022  to make: it has no copy yet.\r\n"
+    L"     \u2022  to make again: its copy is from other files or an older version, and is made anew.\r\n"
+    L"     \u2022  current: its copy is there and up to date.\r\n"
+    L"     \u2022  left out: the card's folder of that name holds the game's own files, and the board makes the "
+    L"copy there itself.\r\n"
+    L"     \u2022  only a copy: a folder that holds only a copy, with nothing to make it from.\r\n"
+    L"\r\n"
+    L"THE SD CARD\r\n"
+    L"Use a card formatted as FAT32. A card can become fragmented over time: after files have been added and "
+    L"deleted many times, its free space is scattered in small parts, and a new file is split over them. The "
+    L"larger games read part of their graphics from the card while they play, which the board can do only when "
+    L"the game's copy is not split into too many parts. ngoTool writes each copy in one piece when the card has "
+    L"room for it, and says so in the log when a copy is split into too many parts. In that case, copy the files "
+    L"off the card, format it as FAT32, put the files back and convert the games again.\r\n"
+    L"\r\n"
+    L"The board needs the Neo Geo BIOS on the card: the UniBIOS (uni-bios.rom) to start a game, and sfix.sfix "
+    L"and sm1.sm1 for the arcade mode (MVS). ngoTool checks for them when it starts, if the card chosen holds "
+    L"\\roms\\neogeo, and as soon as you choose a card from the list or with Browse...; otherwise before it first "
+    L"converts to a card or installs pictures on it. When the card lacks them, it offers to download them into "
+    L"\\bios, from the sites updateAll uses too.\r\n"
+    L"\r\n"
+    L"CAROUSEL PICTURES\r\n"
+    L"Install carousel pictures... downloads the pictures released with picoNeoGeo and installs them into "
+    L"\\Metadata\\neogeo on the card, or updates them. It can be used as soon as a card or a folder is chosen, "
+    L"also while ngoTool is still looking for games. With Copies to a folder, the pictures go to "
+    L"<folder>\\Metadata\\neogeo instead: copy that Metadata folder to the root of the card. Pictures you picked "
+    L"or made yourself are kept.\r\n"
+    L"\r\n"
+    L"Pick carousel picture... chooses a game's picture from its demo. Select a game, with the SD card as the "
+    L"target. ngoTool plays the game from power on for two minutes and shows a frame every half second; click one "
+    L"and press Use this picture. The frame clicked is shown larger on the left, and resting the mouse pointer on a "
+    L"frame shows it larger still. The game's other versions get the picture too, unless they have one of their "
+    L"own.\r\n"
+    L"\r\n"
+    L"This needs the Neo Geo UniBIOS (uni-bios.rom), as the board does. ngoTool takes it from the card's \\bios or "
+    L"\\roms\\neogeo folder, or from beside your games. When there is none, it offers to download it onto the card "
+    L"from its author's site, with the MVS files the card lacks, or to let you choose the file.\r\n"
+    L"\r\n"
+    L"COMMAND LINE\r\n"
+    L"ngoTool.exe also runs in a command window: ngoTool.exe help lists its commands (convert, list, pictures, "
+    L"picture).";
+
+static INT_PTR CALLBACK help_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    static SIZE client0;
+    static RECT text0, close0;
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+    {
+        RECT rc;
+        GetClientRect(dlg, &rc);
+        client0.cx = rc.right;
+        client0.cy = rc.bottom;
+        GetWindowRect(GetDlgItem(dlg, IDC_HELP_TEXT), &text0);
+        MapWindowPoints(NULL, dlg, (POINT *)&text0, 2);
+        GetWindowRect(GetDlgItem(dlg, IDOK), &close0);
+        MapWindowPoints(NULL, dlg, (POINT *)&close0, 2);
+        SetDlgItemTextW(dlg, IDC_HELP_TEXT, help_text);
+        SetFocus(GetDlgItem(dlg, IDOK));
+        return FALSE; /* the focus is set */
+    }
+    case WM_SIZE:
+    {
+        const int dx = LOWORD(lp) - client0.cx, dy = HIWORD(lp) - client0.cy;
+        MoveWindow(GetDlgItem(dlg, IDC_HELP_TEXT), text0.left, text0.top, text0.right - text0.left + dx,
+                   text0.bottom - text0.top + dy, TRUE);
+        MoveWindow(GetDlgItem(dlg, IDOK), close0.left + dx, close0.top + dy, close0.right - close0.left,
+                   close0.bottom - close0.top, TRUE);
+        return TRUE;
+    }
+    case WM_CTLCOLORSTATIC: /* the text read-only, on the window's colour as a document */
+        if ((HWND)lp == GetDlgItem(dlg, IDC_HELP_TEXT))
+        {
+            SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
+            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
+            return (INT_PTR)GetSysColorBrush(COLOR_WINDOW);
+        }
+        break;
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL)
+        {
+            EndDialog(dlg, 0);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+static void show_help(void)
+{
+    DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_HELP), app.dlg, help_proc, 0);
+}
+
+/* The games it takes, as the board does, and the ones it cannot convert */
+static const wchar_t formats_text[] =
+    L"Games it converts, from the folder of games:\n"
+    L"\u2022  MAME sets: zips or unpacked folders named as MAME names the set (kof98.zip), merged or split; "
+    L"a clone with its parent beside it\n"
+    L"\u2022  NeoSD .neo files, Darksoft and MiSTer folders (prom, crom0, vroma0, ...), homebrew zips with their own "
+    L"neogeo.xml\n"
+    L"Not the encrypted MAME sets of most cartridges from 1999 on (KOF '99 to 2003, Garou, Metal Slug 3 to 5, "
+    L"SNK vs. Capcom): use their Darksoft, MiSTer or NeoSD version.";
+
+static void init_dialog(HWND dlg)
+{
+    app.dlg = dlg;
+    SetWindowTextW(dlg, L"ngoTool " NGT_VERSION_W);
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    SendMessageW(dlg, WM_SETICON, ICON_BIG,
+                 (LPARAM)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                                    GetSystemMetrics(SM_CYICON), 0));
+    SendMessageW(dlg, WM_SETICON, ICON_SMALL,
+                 (LPARAM)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                    GetSystemMetrics(SM_CYSMICON), 0));
+    RECT rc;
+    GetClientRect(dlg, &rc);
+    app.client0.cx = rc.right;
+    app.client0.cy = rc.bottom;
+    for (int i = 0; i < NANCHORS; i++)
+    {
+        GetWindowRect(item(anchors[i].id), &app.rects[i]);
+        MapWindowPoints(NULL, dlg, (POINT *)&app.rects[i], 2);
+    }
+    GetWindowRect(dlg, &rc);
+    app.min_track.x = rc.right - rc.left;
+    app.min_track.y = rc.bottom - rc.top;
+
+    SetDlgItemTextW(dlg, IDC_FORMATS, formats_text);
+    SendMessageW(item(IDC_LOG), EM_SETLIMITTEXT, 0, 0);
+    SendMessageW(item(IDC_PROGRESS), PBM_SETRANGE32, 0, 1000);
+    SendMessageW(item(IDC_SRC), EM_SETCUEBANNER, TRUE, (LPARAM)L"A folder of Darksoft or MAME folders, .neo files, MAME zips");
+    SendMessageW(item(IDC_FOLDER), EM_SETCUEBANNER, TRUE, (LPARAM)L"A folder for the copies");
+    SendMessageW(item(IDC_CARD), CB_SETCUEBANNER, 0, (LPARAM)L"Root of the SD card");
+    init_list();
+    app.list.n = 0;
+    app.state = (int *)calloc(1, sizeof(int));
+    app.result = (int *)calloc(1, sizeof(int));
+
+    log_line(L"ngoTool makes the optimized copies (.NGO) of Neo Geo games for picoNeoGeo, so that the board does not "
+             L"have to make them when a game first starts. Each copy goes to /roms/neogeo/<set>/<set>.NGO on the card, "
+             L"where the board takes it in place of the game's files. The games are copyright of their makers and are "
+             L"not included with this program.");
+    CheckRadioButton(dlg, IDC_TO_CARD, IDC_TO_FOLDER, IDC_TO_CARD);
+    fill_drives(1);
+    source_from_card();
+    app.src_changed = 1;
+    app.ready = 1;
+    add_tips();
+    layout();
+    update_buttons();
+    start_scan();
+    PostMessageW(dlg, WM_APP_CHECK_BIOS, 0, 0);
+}
+
+static INT_PTR CALLBACK dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+        init_dialog(dlg);
+        return TRUE;
+
+    case WM_COMMAND:
+        switch (LOWORD(wp))
+        {
+        case IDOK:
+            if (IsWindowEnabled(item(IDOK)))
+                convert();
+            return TRUE;
+        case IDCANCEL:
+            close_or_stop();
+            return TRUE;
+        case IDC_PICTURES:
+            if (IsWindowEnabled(item(IDC_PICTURES)))
+                pictures();
+            return TRUE;
+        case IDC_SHOW_HELP:
+            show_help();
+            return TRUE;
+        case IDC_PICK:
+            if (IsWindowEnabled(item(IDC_PICK)))
+                pick_picture();
+            return TRUE;
+        case IDC_SRC_BROWSE:
+            browse(IDC_SRC, L"Choose the folder of games");
+            return TRUE;
+        case IDC_CARD_BROWSE:
+            browse(IDC_CARD, L"Choose the root of the SD card");
+            return TRUE;
+        case IDC_FOLDER_BROWSE:
+            browse(IDC_FOLDER, L"Choose the folder for the copies");
+            return TRUE;
+        case IDC_SRC:
+            if (HIWORD(wp) == EN_CHANGE && app.ready && !app.setting)
+            {
+                app.src_changed = 1;
+                SetTimer(dlg, TIMER_SCAN, 500, NULL);
+            }
+            return TRUE;
+        case IDC_FOLDER:
+            if (HIWORD(wp) == EN_CHANGE && app.ready)
+                SetTimer(dlg, TIMER_SCAN, 500, NULL);
+            return TRUE;
+        case IDC_CARD:
+            if (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)
+            {
+                app.card_changed = 1;
+                app.card_picked = HIWORD(wp) == CBN_SELCHANGE;
+                SetTimer(dlg, TIMER_SCAN, 500, NULL); /* after the edit field has the choice */
+            }
+            return TRUE;
+        case IDC_TO_CARD:
+        case IDC_TO_FOLDER:
+            if (HIWORD(wp) == BN_CLICKED && app.ready)
+            {
+                update_buttons();
+                SetTimer(dlg, TIMER_SCAN, 1, NULL);
+            }
+            return TRUE;
+        case IDC_SELECT_ALL:
+            if (HIWORD(wp) == BN_CLICKED)
+            {
+                int ticked = 0, all = 0;
+                for (int r = 0; r < app.list.n; r++)
+                    if (can_tick(r))
+                        all++, ticked += ListView_GetCheckState(item(IDC_GAMES), r) != 0;
+                app.setting = 1;
+                for (int r = 0; r < app.list.n; r++)
+                    if (can_tick(r))
+                        ListView_SetCheckState(item(IDC_GAMES), r, ticked < all);
+                app.setting = 0;
+                update_buttons();
+            }
+            return TRUE;
+        }
+        break;
+
+    case WM_NOTIFY:
+    {
+        const NMLISTVIEW *nm = (const NMLISTVIEW *)lp;
+        if (nm->hdr.idFrom == IDC_GAMES && nm->hdr.code == LVN_ITEMCHANGING && !app.setting &&
+            (nm->uChanged & LVIF_STATE) && ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) &&
+            (nm->iItem < 0 || nm->iItem >= app.list.n || !can_tick(nm->iItem) || busy()))
+        {
+            SetWindowLongPtrW(dlg, DWLP_MSGRESULT, TRUE); /* no box, or busy: not ticked */
+            return TRUE;
+        }
+        if (nm->hdr.idFrom == IDC_GAMES && nm->hdr.code == LVN_ITEMCHANGED && !app.setting &&
+            (nm->uChanged & LVIF_STATE) && ((nm->uNewState ^ nm->uOldState) & (LVIS_STATEIMAGEMASK | LVIS_SELECTED)))
+            update_buttons();
+        break;
+    }
+
+    case WM_HELP: /* F1 */
+        show_help();
+        return TRUE;
+
+    case WM_TIMER:
+        if (wp == TIMER_SCAN)
+        {
+            KillTimer(dlg, TIMER_SCAN);
+            const int card_changed = app.card_changed;
+            if (card_changed)
+                source_from_card();
+            app.card_changed = 0;
+            update_buttons(); /* the new card or folder, also when the scan has to wait */
+            start_scan();
+            if (card_changed) /* after the window shows the new card */
+                PostMessageW(dlg, WM_APP_CHECK_BIOS, (WPARAM)app.card_picked, 0);
+            app.card_picked = 0;
+        }
+        return TRUE;
+
+    case WM_DEVICECHANGE:
+        if ((wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) && !busy())
+        {
+            wchar_t was[NGT_PATH], now[NGT_PATH];
+            card_path(was, NGT_PATH);
+            fill_drives(0);
+            card_path(now, NGT_PATH);
+            if (_wcsicmp(was, now)) /* a card put in while the field was empty: chosen by the program */
+                app.card_changed = 1;
+            SetTimer(dlg, TIMER_SCAN, 400, NULL);
+        }
+        return TRUE;
+
+    case WM_APP_LOG:
+        log_line((const wchar_t *)lp);
+        free((void *)lp);
+        return TRUE;
+
+    case WM_APP_CHECK_BIOS:
+        check_card_bios((int)wp);
+        return TRUE;
+
+    case WM_APP_SCANNED:
+        scanned((scan_t *)lp);
+        return TRUE;
+
+    case WM_APP_GAME:
+        if ((int)wp < app.list.n)
+        {
+            app.result[wp] = (int)lp;
+            set_cell((int)wp, 5, copy_text((int)wp));
+            app.setting = 1;
+            if (lp == RES_MADE)
+                ListView_SetCheckState(item(IDC_GAMES), (int)wp, FALSE);
+            app.setting = 0;
+            ListView_EnsureVisible(item(IDC_GAMES), (int)wp, FALSE);
+        }
+        return TRUE;
+
+    case WM_APP_PROGRESS:
+        SendMessageW(item(IDC_PROGRESS), PBM_SETPOS, wp, 0);
+        if (lp)
+        {
+            if (!app.cancel) /* else "Stopping..." stays */
+                SetDlgItemTextW(dlg, IDC_STATUS, (const wchar_t *)lp);
+            free((void *)lp);
+        }
+        return TRUE;
+
+    case WM_APP_STATUS:
+        SetDlgItemTextW(dlg, IDC_STATUS, (const wchar_t *)lp);
+        free((void *)lp);
+        return TRUE;
+
+    case WM_APP_DONE:
+        job_done((int)wp);
+        return TRUE;
+
+    case WM_CLOSE:
+        if (busy())
+        {
+            app.closing = 1;
+            close_or_stop();
+        }
+        else
+            EndDialog(dlg, 0);
+        return TRUE;
+
+    case WM_SIZE:
+        if (app.ready)
+            layout();
+        return TRUE;
+
+    case WM_GETMINMAXINFO:
+        if (app.ready)
+            ((MINMAXINFO *)lp)->ptMinTrackSize = app.min_track;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The command line                                                          */
+/* ------------------------------------------------------------------------- */
+
+static HANDLE out_h = INVALID_HANDLE_VALUE;
+static int out_console; /* out_h is a console: wide text */
+
+static void cli_out(void *ctx, const char *line)
+{
+    (void)ctx;
+    DWORD n;
+    if (out_h == INVALID_HANDLE_VALUE)
+        return;
+    if (out_console)
+    {
+        wchar_t *w = ngt_widen(line);
+        WriteConsoleW(out_h, w, (DWORD)wcslen(w), &n, NULL);
+        WriteConsoleW(out_h, L"\r\n", 2, &n, NULL);
+        free(w);
+    }
+    else
+    {
+        WriteFile(out_h, line, (DWORD)strlen(line), &n, NULL);
+        WriteFile(out_h, "\r\n", 2, &n, NULL);
+    }
+}
+
+/* The program is a windows program, which a console does not wait for: its
+ * output goes to where it is sent (a file, a pipe), else to the console it
+ * was started from, else to a console of its own. */
+static int run_cli(int argc, wchar_t **wargv)
+{
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    const DWORD type = h && h != INVALID_HANDLE_VALUE ? GetFileType(h) : FILE_TYPE_UNKNOWN;
+    int own = 0;
+    if (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE)
+        out_h = h;
+    else
+    {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS))
+            own = AllocConsole();
+        out_h = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                            OPEN_EXISTING, 0, NULL);
+        out_console = out_h != INVALID_HANDLE_VALUE;
+        if (out_console && !own)
+            cli_out(NULL, ""); /* off the prompt the console shows already */
+    }
+    char **argv = (char **)calloc((size_t)argc + 1, sizeof(char *));
+    for (int i = 0; argv && i < argc; i++)
+        argv[i] = ngt_narrow(wargv[i]);
+    const int status = argv ? ngt_cli(argc, argv, cli_out, NULL) : 1;
+    if (own && out_console)
+    {
+        HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        cli_out(NULL, "Press Enter to close this window.");
+        wchar_t c[8];
+        DWORD n;
+        ReadConsoleW(in, c, 1, &n, NULL);
+        CloseHandle(in);
+    }
+    return status;
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
+{
+    (void)prev, (void)cmd, (void)show;
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc > 1)
+        return run_cli(argc, argv);
+    INITCOMMONCONTROLSEX icc = {sizeof(icc),
+                                ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
+    InitCommonControlsEx(&icc);
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    DialogBoxParamW(inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, dlg_proc, 0);
+    CoUninitialize();
+    return 0;
+}

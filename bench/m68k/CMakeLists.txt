@@ -1,0 +1,70 @@
+# frank-neogeo — the 68000 benchmark on the board (bench/m68k): one image a variant
+#   cmake -S bench/m68k -B bench/m68k/build-VARIANT -G Ninja -DFRANK_BOARD=M2 -DM68K=VARIANT
+#   VARIANT: pico (pico-neogeo's Musashi, the control) | amiga (frank-amiga's) | genesis (frank-genesis's)
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.19)
+set(FRANK_BOARD "M2" CACHE STRING "Board")
+set(M68K "amiga" CACHE STRING "The 68000: pico | amiga | amigafast | genesis")
+set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../..)
+set(FRANK_SDK ${ROOT}/frank-sdk)
+include(${FRANK_SDK}/cmake/board.cmake)
+include(${FRANK_SDK_DIR}/pico_sdk_import.cmake)
+project(m68k_bench C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+pico_sdk_init()
+add_compile_definitions(FRANK_CPU_MHZ=504 FRANK_VREG=VREG_VOLTAGE_1_65 FRANK_PSRAM_MHZ=126 FRANK_FLASH_MHZ=126)
+add_subdirectory(${FRANK_SDK_DIR} frank-sdk)
+
+set(NG ${ROOT}/src/ng)
+set(MACHINE ${NG}/ng.c ${NG}/ng_rtc.c ${NG}/ng_prot.c ${NG}/ng_video.c ${NG}/ng_fetch.c ${NG}/ng_vcache.c
+    ${NG}/ng_cpager.c ${NG}/ng_ym.c ${NG}/ng_synth.c ${NG}/ng_fm.c ${NG}/ym_ssg.c ${NG}/z80.c
+    ${ROOT}/src/ng_host/ngo.c ${ROOT}/third_party/miniz/miniz.c)
+set(OPTS "-O2;-fno-tree-loop-distribute-patterns;-fno-strict-aliasing;-w")
+set_source_files_properties(${MACHINE} PROPERTIES COMPILE_OPTIONS "${OPTS}")
+
+set(B ${CMAKE_CURRENT_LIST_DIR})
+if(M68K STREQUAL "pico")
+    set(CPU ${NG}/musashi/m68kcpu.c ${NG}/musashi/m68kops.c ${B}/rig_pico.c)
+    set_source_files_properties(${NG}/musashi/m68kcpu.c PROPERTIES COMPILE_DEFINITIONS "m68k_execute=rig_execute_pico")
+    set(CPU_INC ${NG}/musashi)
+    set(CPU_DEFS NG_NO_SPIN=1 RIG_PICO=1)
+elseif(M68K STREQUAL "amiga" OR M68K STREQUAL "amigafast")
+    set(M ${B}/musashi_amiga)
+    if(M68K STREQUAL "amiga")
+        set(GLUE ${B}/rig_amiga.c)
+    else()
+        set(GLUE ${B}/rig_amiga_fast.c)
+    endif()
+    set(CPU ${M}/m68kcpu.c ${M}/gen/m68kops.c ${M}/gen/m68kops_020.c ${M}/softfloat/softfloat.c ${GLUE})
+    set_source_files_properties(${M}/m68kcpu.c ${M}/gen/m68kops.c ${M}/gen/m68kops_020.c
+        PROPERTIES COMPILE_DEFINITIONS "m68k_execute=m68k_execute_amiga")
+    set(CPU_INC ${M} ${M}/gen)
+    # its hot handlers (frank-amiga's tools/musashi/musashi_hot.txt) and callbacks in SRAM
+    if(M68K STREQUAL "amiga")
+        set(CPU_DEFS RIG_NG_BUS=1 "AMIGA_HOT=__attribute__((section(\".time_critical.amiga\")))")
+    else()   # stage 2: its fetch window, the PC a host pointer, its fast table (big-endian copies)
+        set(CPU_DEFS AMIGA_FETCH_WINDOW=1 M68K_FAST_CHIP_TOP=0 "AMIGA_HOT=__attribute__((section(\".time_critical.amiga\")))")
+    endif()
+else()
+    set(M ${B}/musashi_genesis)
+    set(CPU ${M}/m68kcpu.c ${B}/rig_genesis.c)
+    set_source_files_properties(${M}/m68kcpu.c PROPERTIES COMPILE_DEFINITIONS
+        "m68k_init=gpx_m68k_init;m68k_pulse_reset=gpx_m68k_pulse_reset;m68k_get_reg=gpx_m68k_get_reg;m68k_set_reg=gpx_m68k_set_reg;m68k_set_irq=gpx_m68k_set_irq;m68k_cycles_run=gpx_m68k_cycles_run;m68k_end_timeslice=gpx_m68k_end_timeslice")
+    set(CPU_INC ${M})
+    set(CPU_DEFS RIG_NG_BUS=1 LSB_FIRST=1)
+endif()
+# each core as its own project compiles it (frank-genesis: -O3 and friends)
+if(M68K STREQUAL "genesis")
+    set_source_files_properties(${M}/m68kcpu.c PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-funroll-loops;-finline-functions;-fno-strict-aliasing;-w")
+else()
+    set_source_files_properties(${CPU} PROPERTIES COMPILE_OPTIONS "${OPTS}")
+endif()
+
+add_executable(m68k_bench ${B}/board_main.c ${B}/rig.c ${MACHINE} ${CPU})
+target_include_directories(m68k_bench PRIVATE ${B} ${NG} ${ROOT}/src/ng_host ${ROOT}/third_party/miniz ${CPU_INC})
+target_compile_definitions(m68k_bench PRIVATE FW_NAME="m68k-bench-${M68K}" FW_VERSION="0.01" PICO_ON_DEVICE=1
+    NG_Z80_SPLIT=1 MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ARCHIVE_APIS MINIZ_NO_DEFLATE_APIS MINIZ_NO_ZLIB_APIS
+    MINIZ_NO_ZLIB_COMPATIBLE_NAMES ${CPU_DEFS})
+target_link_libraries(m68k_bench frank_storage)
+frank_firmware(m68k_bench NAME m68k-bench-${M68K})
+frank_linker_script(m68k_bench STACK_KB 16)

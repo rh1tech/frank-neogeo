@@ -1,0 +1,45 @@
+/*
+ * frank-neogeo — the picture: the Neo-Geo's 320x224 on frank-sdk's 640x480,
+ * each pixel 2x2, from one frame buffer in SRAM drawn a row at a time a
+ * frame behind the beam (neo_video.c).
+ *
+ * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define NEO_W 304   /* the columns shown: the machine's 8..311 (geo_line_ptr) */
+#define NEO_H 224
+
+/* frank-sdk's video, the window and the line callback; core 1 runs the
+ * output and idle() between its interrupts */
+void neo_video_init(void);
+void neo_video_start(void (*idle)(void));
+
+/* the frame buffer: NEO_H rows of NEO_W BGR555 pixels */
+uint16_t *neo_video_fb(void);
+
+/* the core's row hook (ng_set_row_hook): each picture is drawn while the
+ * display shows the last one, row r once the beam has passed it */
+/* a frame's start: 0 on time, else how many display frames behind */
+int neo_video_frame_begin(void);
+void neo_video_count_skipped(void);   /* a frame emulated, not drawn */
+void neo_video_row_hook(int row);
+/* the frame's end: not more than a frame ahead of the display */
+void neo_video_frame_end(void);
+
+uint32_t neo_video_frames(void);
+uint32_t neo_video_row0_phase(void);
+/* rows the beam had shown before they were drawn (a late frame), and the
+ * pictures that started a display frame late */
+uint32_t neo_video_late_rows(void);
+uint32_t neo_video_skipped(void);
+
+/* a text line on the screen (the 8x8 font, 40 columns, 28 rows), for the
+ * messages before a game runs */
+void neo_video_clear(uint16_t bgr);
+void neo_video_text(int col, int row, const char *s, uint16_t fg, uint16_t bg);
+#define NEO_RGB(r, g, b) ((uint16_t)(((b) >> 3) << 10 | ((g) >> 3) << 5 | ((r) >> 3)))
