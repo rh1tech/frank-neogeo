@@ -16,8 +16,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 pico_sdk_init()
 
-# 504 MHz at 1.65 V, PSRAM and flash as frank-genesis runs them
-add_compile_definitions(FRANK_CPU_MHZ=504 FRANK_VREG=VREG_VOLTAGE_1_65 FRANK_PSRAM_MHZ=126 FRANK_FLASH_MHZ=126)
+# 504 MHz at 1.65 V; the memories start at their safe 66 MHz and move to the
+# settings' clocks (126 / 126 by default) once they are read (src/app/speed.c)
+add_compile_definitions(FRANK_CPU_MHZ=504 FRANK_VREG=VREG_VOLTAGE_1_65 FRANK_PSRAM_MHZ=66 FRANK_FLASH_MHZ=66)
 # core 1: the video's interrupts and the YM2610's synthesis between them
 add_compile_definitions(FRANK_CORE1_STACK=4096)
 # a frame's sound comes at once (735 samples, from core 1)
@@ -98,7 +99,7 @@ if(NEO_CORE STREQUAL "geo")
     # the menus: frank-genesis's src/ui and src/app, the board's side in src/ui_hal_neo.c
     set(UI_SRC src/ui/art.c src/ui/browser.c src/ui/browser_view.c src/ui/fonts.c src/ui/gfx.c src/ui/ingame.c
         src/ui/padart.c src/ui/padview.c src/ui/palette.c src/ui/pixfont.c src/ui/settings_ui.c src/ui/theme.c src/ui/ui_core.c src/ui/welcome.c
-        src/app/romdb.c src/app/settings.c src/app/settings_io.c src/ui_hal_neo.c)
+        src/app/romdb.c src/app/settings.c src/app/settings_io.c src/app/speed.c src/ui_hal_neo.c)
     add_executable(frank_neogeo src/nc_main.c src/neo_video.c src/neo_input.c src/geo_stubs.c src/neo_arena.c src/neo_arena.S ${UI_SRC} ${GEO_SRC}
         src/neo_ym1.c ${YM1_SRC})
     target_include_directories(frank_neogeo PRIVATE src src/ui ${GEO} ${GEO}/m68k ${GEO}/z80 ${GEO}/ymfm

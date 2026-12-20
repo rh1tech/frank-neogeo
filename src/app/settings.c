@@ -7,7 +7,10 @@
  */
 #include "settings.h"
 
+#include <stdio.h>
 #include <string.h>
+
+#include "frank/video.h"
 
 settings_t g_set;
 
@@ -19,6 +22,26 @@ const char *const set_input_names[IN_COUNT] = {"NES port 1", "NES port 2", "USB 
                                                "USB pad 3", "USB pad 4", "Keyboard"};
 const char *const set_input_keys[IN_COUNT] = {"player_nes1", "player_nes2", "player_usb1", "player_usb2",
                                               "player_usb3", "player_usb4", "player_keyboard"};
+const char *const set_psram_names[PSRAM_STEPS] = {"66 MHz", "84 MHz", "100 MHz", "126 MHz", "168 MHz"};
+const char *const set_flash_names[FLASH_STEPS] = {"66 MHz", "84 MHz", "100 MHz", "126 MHz"};
+const uint16_t set_psram_mhz[PSRAM_STEPS] = {66, 84, 100, 126, 168};   /* at 504 MHz: /8 (63), /6, /5, /4, /3 */
+const uint16_t set_flash_mhz[FLASH_STEPS] = {66, 84, 100, 126};
+
+void settings_default_clocks(void) {
+    g_set.psram = SET_PSRAM_DEFAULT;
+    g_set.flash = SET_FLASH_DEFAULT;
+}
+
+void settings_dvi_check(void) {
+    static bool done;
+    if (done || !frank_video_dvi_forced()) return;
+    done = true;
+    g_set.audio_out = AOUT_AUTO;
+    settings_default_clocks();
+    settings_save();
+    printf("DEL at power-on: DVI, the sound on the board's output, the clocks 126 / 126 MHz: saved\n");
+}
+
 const char *const set_map_names[MAP_COUNT] = {"A", "B", "C", "D", "Start", "Select", "Coin",
                                               "Up", "Down", "Left", "Right"};
 
@@ -44,10 +67,13 @@ void settings_default_map(int dev) {
 void settings_defaults(void) {
     memset(&g_set, 0, sizeof g_set);
     g_set.frameskip = SKIP_AUTO;
-    g_set.audio_out = AOUT_HDMI;   /* the M2's sound is in the HDMI cable */
+    /* the board's own output: the picture plain DVI, which every display
+     * shows (frank-sdk's standard; HDMI with its sound when chosen) */
+    g_set.audio_out = AOUT_AUTO;
     g_set.volume = 10;
     memset(g_set.channel, 1, sizeof g_set.channel);
     g_set.welcome = 1;
+    settings_default_clocks();
     static const uint8_t players[IN_COUNT] = {PLAYER_1, PLAYER_2, PLAYER_1, PLAYER_2, PLAYER_1, PLAYER_2, PLAYER_1};
     memcpy(g_set.player, players, sizeof players);
     for (int d = 0; d < DEV_COUNT; d++) settings_default_map(d);

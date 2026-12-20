@@ -35,6 +35,7 @@
 #include "geo_ymfm.h"
 #include "neo_input.h"
 #include "app/settings.h"
+#include "app/speed.h"
 #include "neo_arena.h"
 #include "ui/browser.h"
 #include "ui/ingame.h"
@@ -587,6 +588,7 @@ static void *game_load(const char *name, size_t reserve, size_t *n) {
                 f_close(&f);
             }
             printf("run: %s is in flash; starting again\n", name);
+            speed_boot_done();   /* (a restart of our own: the clocks worked) */
             frank_reboot_clean(false);
         }
         if (pl.mode == GAME_CFLASH) {
@@ -654,7 +656,10 @@ static uint32_t frames_run, stat_frames, emu_sum, emu_max, stat_since, late0, sk
 static void *pre_neo;
 static size_t pre_n;
 
+static char cur_game[300];   /* the game started (a restart for new clocks goes back to it) */
+
 static bool start(const char *name) {
+    snprintf(cur_game, sizeof cur_game, "%s", name);
     char path[96];
     game_path_of(name, path, sizeof path);
     screen(name, "Loading");
@@ -791,7 +796,7 @@ static void run_frame(void) {
     if (skip) skip_sum += us, skip_n++;
     else draw_sum += us, draw_n++;
     stat_frames++;
-    frames_run++;
+    if (++frames_run == 600) speed_boot_done();   /* 10 s of a game at the chosen clocks: they work */
 }
 
 /* ---- the menus (src/ui, after frank-genesis) ---- */
@@ -836,13 +841,40 @@ static int input_present(int in) {
     return -1;
 }
 
+static void __attribute__((noreturn)) restart_into(const char *path);
+
+/* ~C clocks P F~: the memory clocks (MHz, the nearest step not above),
+ * saved, and a restart into them */
+static void cmd_clocks(const char *a) {
+    int p = 0, f = 0;
+    char t[48];
+    speed_text(t, sizeof t);
+    if (sscanf(a, "%d %d", &p, &f) != 2) {
+        printf("clocks: %s now; clocks PSRAM FLASH (MHz) to change\n", t);
+        return;
+    }
+    char line[48];
+    snprintf(line, sizeof line, "psram_freq = %d", p);
+    settings_apply_line(line);
+    snprintf(line, sizeof line, "flash_mhz = %d", f);
+    settings_apply_line(line);
+    printf("clocks: %u / %u MHz from the restart\n", set_psram_mhz[g_set.psram], set_flash_mhz[g_set.flash]);
+    restart_into(running && cur_game[0] ? cur_game : NULL);
+}
+
 static void run_settings(void) {
     settings_ui_ctx_t c = {
         .board = FRANK_BOARD_ID, .version = FW_VERSION, .apply = settings_apply,
         .apply_audio_out = apply_audio_out, .aout_available = aout_available, .save = save_settings,
-        .input_present = input_present,
+        .input_present = input_present, .psram_steps = speed_psram_steps(), .flash_steps = speed_flash_steps(),
     };
+    const uint8_t psram = g_set.psram, flash = g_set.flash;
     settings_ui_run(&c);
+    /* new memory clocks: from a fresh start (speed_apply), into the game again */
+    if (g_set.psram != psram || g_set.flash != flash) {
+        printf("clocks: changed, restarting\n");
+        restart_into(running && cur_game[0] ? cur_game : NULL);
+    }
 }
 
 /* the board starts again into a game (path), or the browser (NULL) */
@@ -859,6 +891,7 @@ static void __attribute__((noreturn)) restart_into(const char *path) {
         printf("run: %s after a restart\n", p);
     }
     settings_save();
+    speed_boot_done();   /* (a restart of our own: the clocks worked) */
     frank_reboot_clean(false);
 }
 
@@ -869,7 +902,12 @@ static bool console_run_pending(void) { return pending_run[0] != 0; }
 static void __attribute__((noreturn)) menus(void) {
     neo_video_set_ui(true);
     ui_init();
-    if (g_set.welcome) welcome_run(FRANK_BOARD_ID, FW_VERSION, "504 MHz");
+    if (g_set.welcome) {
+        char clocks[48];
+        speed_text(clocks, sizeof clocks);
+        welcome_run(FRANK_BOARD_ID, FW_VERSION, clocks);
+    }
+    speed_boot_done();   /* the browser up at the chosen clocks: they work */
     char path[300];
     for (;;) {
         frank_crumb(STAGE_MENU, 0);
@@ -1097,17 +1135,22 @@ int main(void) {
     frank_console_add("prof", cmd_prof, "US: sample core 0's PC every US microseconds");
     frank_console_add("fskip", cmd_fskip, "0|1: frames behind the display emulated but not drawn");
     frank_console_add("crt", cmd_crt, "N: the CRT look, 0 off, 1 scanlines, 2 grille (not saved)");
+    frank_console_add("clocks", cmd_clocks, "[PSRAM FLASH]: the memory clocks now, or new ones (MHz) and a restart");
     frank_console_add("prof1", cmd_prof1, "US: sample core 1's PC every US microseconds");
     const FRESULT sd = frank_sd_mount();
     printf("sd: %s\n", sd == FR_OK ? "mounted" : "no card");
     settings_load();
+    /* the clocks the settings choose come before everything that sets its
+     * dividers from them (the video, the sound); a hang at them restarts, and
+     * speed_apply goes back to the defaults */
+    frank_watchdog_start(4000);
+    speed_apply();
 
     neo_video_init();
     neo_video_start(core1_idle);
     frank_input_init();
     neo_input_init();
     screen("Starting", NULL);
-    frank_watchdog_start(4000);
     frank_boot_ok();
 
     settings_apply();
@@ -1167,6 +1210,7 @@ int main(void) {
         frank_watchdog_feed();
         frank_console_poll(NULL, NULL);
         frank_input_poll();
+        settings_dvi_check();
         if (pending_run[0]) restart_into(pending_run);   /* one game in PSRAM at a time */
         if (running) {
             if (menu_pressed()) {

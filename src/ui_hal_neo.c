@@ -92,6 +92,7 @@ bool ui_hal_kbd_hints(void) {
 
 uint32_t ui_hal_buttons(void) {
     frank_input_poll();
+    settings_dvi_check();   /* DEL at power-on: the sound setting back to Board, the clocks to the defaults */
     const uint32_t pads = frank_input_pad(0) | frank_input_pad(1);
     const uint32_t p = pads | neo_input_injected();
     uint32_t b = 0, k = 0;   /* k: what the keyboard gives */

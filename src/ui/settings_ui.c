@@ -82,7 +82,12 @@ static item_t controls[] = {
      "Which button of each pad and which key does what: shown on a pad, changed by pressing.",
      ACT_MAPPING, -1},
 };
+#define CLOCK_HELP " From the next start (on leaving Settings). A start that fails goes back to 126 MHz."
 static item_t system_items[] = {
+    {"PSRAM clock", IT_CHOICE, &g_set.psram, PSRAM_STEPS, set_psram_names,
+     "At most: the games' memory." CLOCK_HELP, ACT_NONE, -1},
+    {"Flash clock", IT_CHOICE, &g_set.flash, FLASH_STEPS, set_flash_names,
+     "At most: the firmware's and the games' flash." CLOCK_HELP, ACT_NONE, -1},
     {"Welcome screen", IT_CHOICE, &g_set.welcome, 2, onoff_names, "The animated title when the board starts.", ACT_NONE, -1},
     {"Reset all settings", IT_ACTION, NULL, 0, NULL, "Every setting back as it came.", ACT_RESET, -1},
     {"Version", IT_INFO, NULL, 0, NULL, "frank-neogeo, the SNK Neo Geo emulator of the FRANK boards. rh1.tech",
@@ -245,6 +250,11 @@ static void step(const item_t *it, int d) {
 
 void settings_ui_run(const settings_ui_ctx_t *c) {
     ctx = c;
+    /* the memory clocks up to the board's own top speeds */
+    for (unsigned i = 0; i < sizeof system_items / sizeof system_items[0]; i++) {
+        if (system_items[i].val == &g_set.psram && c->psram_steps) system_items[i].count = c->psram_steps;
+        if (system_items[i].val == &g_set.flash && c->flash_steps) system_items[i].count = c->flash_steps;
+    }
     focus_items = false;
     reset_armed = false;
     item = 0;

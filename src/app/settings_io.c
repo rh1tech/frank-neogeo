@@ -46,6 +46,14 @@ static void parse_map(int dev, char *v) {
     }
 }
 
+/* the fastest step not above mhz (the slowest if none) */
+static uint8_t step_of(int mhz, const uint16_t *steps, int n) {
+    uint8_t s = 0;
+    for (int i = 0; i < n; i++)
+        if (steps[i] <= mhz) s = (uint8_t)i;
+    return s;
+}
+
 static bool apply(const char *k, char *v) {
     int i;
     if (!strcmp(k, "frameskip")) {
@@ -56,6 +64,10 @@ static bool apply(const char *k, char *v) {
         if ((i = find(v, set_aout_names, AOUT_COUNT)) >= 0) g_set.audio_out = (uint8_t)i;
     } else if (!strcmp(k, "volume")) {
         g_set.volume = clamp((atoi(v) + 5) / 10, 10);
+    } else if (!strcmp(k, "psram_freq") || !strcmp(k, "psram_mhz")) {
+        g_set.psram = step_of(atoi(v), set_psram_mhz, PSRAM_STEPS);
+    } else if (!strcmp(k, "flash_mhz")) {
+        g_set.flash = step_of(atoi(v), set_flash_mhz, FLASH_STEPS);
     } else if (!strcmp(k, "welcome")) {
         g_set.welcome = (uint8_t)boolean(v);
     } else if (!strcmp(k, "browser_path")) {
@@ -115,6 +127,7 @@ bool settings_save(void) {
     f_printf(&f, "volume = %d\n", g_set.volume * 10);
     for (int c = 0; c < CH_COUNT; c++) f_printf(&f, "%s = %s\n", channel_keys[c], g_set.channel[c] ? "on" : "off");
     f_printf(&f, "welcome = %s\n", g_set.welcome ? "on" : "off");
+    f_printf(&f, "psram_freq = %d\nflash_mhz = %d\n", set_psram_mhz[g_set.psram], set_flash_mhz[g_set.flash]);
     for (int in = 0; in < IN_COUNT; in++) f_printf(&f, "%s = %d\n", set_input_keys[in], g_set.player[in]);
     for (int d = 0; d < DEV_COUNT; d++) {
         char line[160] = "";
