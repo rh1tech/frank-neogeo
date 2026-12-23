@@ -12,6 +12,11 @@ include(${FRANK_SDK}/cmake/board.cmake)
 include(${FRANK_SDK_DIR}/pico_sdk_import.cmake)
 
 project(frank_neogeo C CXX ASM)
+
+# The game kept in the flash after the firmware ends at 0x10FB0000: the last
+# 260 KB (from 0x10FBF000) are frank-kickstart's, when it was installed from
+# there, and the game is written in whole 64 KB blocks
+add_link_options(-Wl,--defsym=__frank_flash_reserve=0xFB0000)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 pico_sdk_init()
