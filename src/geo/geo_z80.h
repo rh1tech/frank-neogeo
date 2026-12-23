@@ -49,10 +49,22 @@ const void* geo_z80_ram_ptr(void);
 /* frank-neogeo: the idle-loop skip (geo.c) */
 #include <stddef.h>
 #include "z80/z80.h"
-typedef struct { uint8_t b[sizeof(z80) - offsetof(z80, pc)]; } geo_z80_snap_t;
 extern unsigned geo_z80_touched;
+#ifdef GEO_Z80_CORE
+#define z80 z80_core_s   /* (both have a struct z80) */
+#include "z80_core.h"   /* z80-core (z80_core/) in place of z80/z80.c */
+#undef z80
+typedef struct { uint8_t b[offsetof(z80_t, irq) + 2]; } geo_z80_snap_t;
+extern z80_t geo_z80_regs;
+static inline unsigned geo_z80_pc(void) { return geo_z80_regs.pc.w; }
+void geo_z80_watch(unsigned on);      /* 1: each write sets geo_z80_touched */
+int geo_z80_go(int cycles);           /* run at least so many; the cycles run */
+void geo_z80_elapsed(unsigned cycs);  /* geo.c's: the run is so far, before a YM2610 access */
+#else
+typedef struct { uint8_t b[sizeof(z80) - offsetof(z80, pc)]; } geo_z80_snap_t;
 extern z80 z80ctx;
 static inline unsigned geo_z80_pc(void) { return z80ctx.pc; }
+#endif
 void geo_z80_snap(geo_z80_snap_t*);
 int geo_z80_same(const geo_z80_snap_t*, unsigned*);
 void geo_z80_add_r(unsigned);

@@ -166,11 +166,11 @@ submodule; `FRANK_SDK=<dir>` builds against another checkout.
 ## How it works
 
 - **The machine** is Geolith's (`src/geo`): its memory map, its LSPC (the
-  video chip) with its line timing, its 68000 (Musashi), Z80 and YM2610
+  video chip) with its line timing, its 68000 (Musashi) and YM2610
   (ymfm), its RTC, memory card and save states. Changed for speed, not for
   what it does: the run goes from one event to the next (a line's timer, the
   IRQ2 timer, the watchdog, the frame's end) instead of a line at a time; the
-  Z80 catches up only when the 68000 talks to it, and an idle Z80 loop is
+  Z80 is z80-core, in assembly (`-DNEO_Z80=GEO`: Geolith's own), and catches up only when the 68000 talks to it, and an idle Z80 loop is
   skipped exactly; Musashi has its tables in flash, its hottest handlers in
   SRAM and a dispatch cache there (`tools/gen_geo68k.py`).
 - **The picture.** Sprites are drawn by our own renderer, line by line under
@@ -230,7 +230,8 @@ The emulation
   loader, the mixer, RTC, memory card and save states, and its ports of the
   chips below
 - **Karl Stenerud**: [Musashi](https://github.com/kstenerud/Musashi), the 68000
-- **Nicolas Allemand** (with Rupert Carmichael and rofl0r): the Z80
+- **Nicolas Allemand** (with Rupert Carmichael and rofl0r): Geolith's Z80, now a build option
+- [z80-core](https://github.com/rh1tech/z80-core): the Z80, in assembly
 - **Aaron Giles**: [ymfm](https://github.com/aaronsgiles/ymfm), the YM2610
 - **Richard Geldreich** and contributors: [miniz](https://github.com/richgel999/miniz);
   **Jean-Marc Valin and Thorvald Natvig**: the Speex resampler
@@ -255,7 +256,8 @@ RP2350 port
 
 - Our code is **GPL-3.0-or-later** (`LICENSE`).
 - `src/geo` is Geolith's, **BSD-3-Clause** (`src/geo/LICENSE`), with Musashi
-  (MIT), the Z80 (MIT) and ymfm (BSD-3-Clause) inside it.
+  (MIT), its Z80 (MIT) and ymfm (BSD-3-Clause) inside it; z80-core
+  (`src/geo/z80_core`) is **GPL-3.0-or-later**.
 - `third_party`: miniz (MIT), the Speex resampler (BSD-3-Clause).
 - `frank-sdk` (the submodule) is MIT; its third-party code keeps its own
   licences, listed in its LICENSE.

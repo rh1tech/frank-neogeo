@@ -89,7 +89,16 @@ if(NEO_CORE STREQUAL "geo")
         ${GEO}/ymfm/ymfm_adpcm.c ${GEO}/ymfm/ymfm_opn.c ${GEO}/ymfm/ymfm_ssg.c
         ${CMAKE_CURRENT_LIST_DIR}/third_party/geolith_miniz/miniz.c
         ${CMAKE_CURRENT_LIST_DIR}/third_party/geolith_speex/resample.c)
+    # the Z80: z80-core in assembly (src/geo/z80_core), or Geolith's own
+    set(NEO_Z80 "CORE" CACHE STRING "Z80: CORE or GEO")
+    if(NEO_Z80 STREQUAL "CORE")
+        list(REMOVE_ITEM GEO_SRC ${GEO}/z80/z80.c)
+        list(APPEND GEO_SRC ${GEO}/z80_core/z80_core.c)
+    endif()
     set_source_files_properties(${GEO_SRC} PROPERTIES COMPILE_OPTIONS "-O2;-w")
+    if(NEO_Z80 STREQUAL "CORE")
+        list(APPEND GEO_SRC ${GEO}/z80_core/z80_run_m33.S)
+    endif()
     # GEO_YM_SPLIT: the sound on core 1 - ymfm a second time, every symbol renamed (src/neo_ym1.c)
     set(YM1_SRC ${CMAKE_CURRENT_BINARY_DIR}/ym1_opn.c ${CMAKE_CURRENT_BINARY_DIR}/ym1_adpcm.c
         ${CMAKE_CURRENT_BINARY_DIR}/ym1_ssg.c)
@@ -111,6 +120,10 @@ if(NEO_CORE STREQUAL "geo")
         ${CMAKE_CURRENT_LIST_DIR}/third_party/geolith_miniz ${CMAKE_CURRENT_LIST_DIR}/third_party/geolith_speex)
     target_compile_definitions(frank_neogeo PRIVATE FW_NAME="frank-neogeo" FW_VERSION="${FW_VERSION}"
         M68K_CONST_TABLES=1 M68K_FAST_MEM=1 GEO_CPACK_INPLACE=1 GEO_YM_SPLIT=1 GEO_ARENA=1 MINIZ_NO_STDIO MINIZ_NO_TIME)
+    if(NEO_Z80 STREQUAL "CORE")
+        target_include_directories(frank_neogeo PRIVATE ${GEO}/z80_core)
+        target_compile_definitions(frank_neogeo PRIVATE GEO_Z80_CORE=1 Z80_CONFIG_H="z80_config.h")
+    endif()
     set(NEO_DEFS "" CACHE STRING "Extra compile definitions (bench variants)")
     if(NEO_DEFS)
         target_compile_definitions(frank_neogeo PRIVATE ${NEO_DEFS})

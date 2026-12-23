@@ -893,6 +893,96 @@ static inline unsigned slice_cycs(void) { return in_slice ? (unsigned)m68k_cycle
 static unsigned loop_pc = LOOP_NONE, loop_cyc, last_pc;
 static geo_z80_snap_t loop_snap;
 
+#ifdef GEO_Z80_CORE
+/* z80-core runs up to the YM2610's next timer expiry, or to `to`. The idle
+ * loops are looked for an instruction at a time, for PROBE of them; when
+ * there is none, a stretch is run at once, each longer than the last. */
+#define PROBE 96
+#define STRETCH_MIN 1024
+#define STRETCH_MAX 16384
+static int run_seen;           /* of the run's cycles, those already in zcycs and ymcycs */
+static int probe = PROBE, stretch = STRETCH_MIN, stretch_left;
+
+GEO_HOT static inline void z80_time(unsigned cycs) {
+    zcycs += cycs * DIV_Z80;
+    ymcycs += cycs;
+    while (ymcycs >= DIV_YM2610) {
+        ymcycs -= DIV_YM2610;
+        ymsamps += geo_ymfm_exec();
+    }
+}
+
+GEO_HOT void geo_z80_elapsed(unsigned cycs) {
+    z80_time(cycs - run_seen);
+    run_seen = cycs;
+}
+
+GEO_HOT static unsigned z80_go(int cycs) {
+    run_seen = 0;
+    const int n = geo_z80_go(cycs);
+    geo_z80_elapsed(n);
+    return n;
+}
+
+GEO_HOT static void z80_catch_up(uint32_t to) {
+    while (zcycs < to) {
+        if (!probe) {
+            int n = (to - zcycs + DIV_Z80 - 1) / DIV_Z80;
+            const unsigned s = geo_ymfm_samples_to_timer();
+            if (s != ~0u && (int)(s * DIV_YM2610 - ymcycs) < n)
+                n = s * DIV_YM2610 - ymcycs;
+            if (n > stretch_left)
+                n = stretch_left;
+            stretch_left -= z80_go(n);
+            if (stretch_left <= 0) {
+                probe = PROBE;
+                loop_pc = LOOP_NONE;
+                loop_cyc = 0;
+                geo_z80_watch(1);
+            }
+            continue;
+        }
+
+        loop_cyc += z80_go(1);
+        const unsigned pc = geo_z80_pc();
+        if (pc == loop_pc) {
+            unsigned rd;
+            if (!geo_z80_touched && geo_z80_same(&loop_snap, &rd)) {
+                probe = PROBE;
+                stretch = STRETCH_MIN;
+                const unsigned c = loop_cyc;   /* a turn's Z80 cycles */
+                unsigned n = zcycs < to ? (to - zcycs) / (c * DIV_Z80) : 0;
+                const unsigned s = geo_ymfm_samples_to_timer();
+                if (s != ~0u) {   /* the samples in the turns skipped: before the expiry's */
+                    const unsigned n2 = ((s - 1) * DIV_YM2610 + DIV_YM2610 - 1 - ymcycs) / c;
+                    if (n2 < n)
+                        n = n2;
+                }
+                if (n) {
+                    z80_time(n * c);
+                    geo_z80_add_r(n * rd);
+                }
+            }
+            geo_z80_snap(&loop_snap);
+            geo_z80_touched = 0;
+            loop_cyc = 0;
+        }
+        else if (pc <= last_pc && (loop_pc == LOOP_NONE || loop_cyc > LOOP_MAX)) {
+            loop_pc = pc;   /* a jump back: a loop's start, perhaps */
+            geo_z80_snap(&loop_snap);
+            geo_z80_touched = 0;
+            loop_cyc = 0;
+        }
+        last_pc = pc;
+        if (!--probe) {   /* no idle loop here */
+            stretch_left = stretch;
+            if (stretch < STRETCH_MAX)
+                stretch *= 2;
+            geo_z80_watch(0);
+        }
+    }
+}
+#else
 GEO_HOT static void z80_catch_up(uint32_t to) {
     while (zcycs < to) {
         size_t scycs = geo_z80_run(1);
@@ -941,6 +1031,7 @@ GEO_HOT static void z80_catch_up(uint32_t to) {
 #endif
     }
 }
+#endif
 
 /* the Z80 to where the 68000 is (before it writes the latch, reads the reply
  * or switches the Z80's ROM) */

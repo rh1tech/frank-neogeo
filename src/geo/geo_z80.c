@@ -107,6 +107,44 @@ GEO_HOT static uint8_t geo_z80_mem_rd(void *userdata, uint16_t addr) {
     return zram[addr & 0x07ff];
 }
 
+#ifdef GEO_Z80_CORE
+/* frank-neogeo: z80-core. The registers are in geo_z80_regs; z80ctx, the
+ * old core's, has them for a saved state only. */
+#define Z80_LINE_ASSERT 2 /* z80.c's */
+z80_t geo_z80_regs;
+uint8_t *geo_z80_rpage[32], *geo_z80_wpage[32];
+static uint16_t irq_line;       /* the YM2610's, apart: accepting an NMI clears regs.irq */
+static unsigned watch;          /* 1: the work RAM's writes take a call */
+static int run_for = -1;        /* geo_z80_go's cycles; -1: not in it */
+static int run_cut;             /* those a callback took away to end the run */
+
+static void map_pages(void) {
+    for (unsigned i = 0; i < 32; ++i) {
+        const unsigned a = i << 11;
+        uint8_t *p;
+        if (ngsys.cdmode) p = mrom ? mrom + a : NULL;
+        else if (i == 31) p = zram;
+        else if (!mrom) p = NULL;
+        else if (a < 0x8000) p = mrom + a;
+        else if (a < 0xc000) p = mrom + zbank[0] + (a & 0x3fff);
+        else if (a < 0xe000) p = mrom + zbank[1] + (a & 0x1fff);
+        else if (a < 0xf000) p = mrom + zbank[2] + (a & 0x0fff);
+        else p = mrom + zbank[3];
+        geo_z80_rpage[i] = p;
+        geo_z80_wpage[i] = NULL;
+    }
+    if (!ngsys.cdmode && !watch)
+        geo_z80_wpage[31] = zram;
+}
+
+static void irq_update(void) {
+    if (!(geo_z80_regs.irq & Z80_IRQ_NMI))
+        geo_z80_regs.irq = irq_line;
+}
+#else
+#define map_pages() ((void)0)
+#endif
+
 /* frank-neogeo: set by what an idle loop must not do (write, a port, an
    interrupt line): geo.c's idle-loop skip */
 unsigned geo_z80_touched = 1;
@@ -165,6 +203,7 @@ static inline void geo_z80_bankswap(uint8_t bank, uint16_t port) {
             zbank[3] = ((port >> 8) & 0x7f) * SIZE_2K;
             break;
     }
+    map_pages();
 }
 
 GEO_HOT static uint8_t geo_z80_port_rd(z80 *userdata, uint16_t port) {
@@ -255,15 +294,116 @@ GEO_HOT static void geo_z80_port_wr(z80 *userdata, uint16_t port, uint8_t value)
     }
 }
 
+#ifdef GEO_Z80_CORE
+GEO_HOT uint8_t geo_z80_cb_read(uint16_t addr) {
+    return ngsys.cdmode ? mrom[addr] : geo_z80_mem_rd(NULL, addr);
+}
+
+GEO_HOT void geo_z80_cb_write(uint16_t addr, uint8_t data) {
+    if (ngsys.cdmode)
+        mrom[addr] = data;
+    else
+        geo_z80_mem_wr(NULL, addr, data);
+}
+
+/* The YM2610 to the start of the instruction that touches it. What a write
+ * does to its timers may bring the next expiry forward: the run ends then,
+ * and geo.c looks again how far it may go. */
+GEO_HOT static inline void ym_time(void) {
+    if (run_for >= 0)
+        geo_z80_elapsed((unsigned)(run_for - (geo_z80_regs.left + geo_z80_regs.hold)));
+}
+
+GEO_HOT uint8_t geo_z80_cb_in(uint16_t port) {
+    if ((port & 0xfc) == 0x04)
+        ym_time();
+    return geo_z80_port_rd(NULL, port);
+}
+
+GEO_HOT void geo_z80_cb_out(uint16_t port, uint8_t value) {
+    if ((port & 0xfc) != 0x04) {
+        geo_z80_port_wr(NULL, port, value);
+        return;
+    }
+    ym_time();
+    const unsigned before = geo_ymfm_samples_to_timer();
+    geo_z80_port_wr(NULL, port, value);
+    if (run_for >= 0 && geo_ymfm_samples_to_timer() != before) {
+        run_cut += geo_z80_regs.left + geo_z80_regs.hold;
+        geo_z80_regs.left = geo_z80_regs.hold = 0;
+    }
+}
+
+/* after EI, DI, RETN: the line again if an NMI has cleared it */
+GEO_HOT void geo_z80_cb_iff(z80_t *c) { (void)c; irq_update(); }
+
+GEO_HOT int geo_z80_go(int cycles) {
+    if (busreq)
+        return cycles;
+    irq_update();
+    run_for = cycles;
+    run_cut = 0;
+    const int left = z80_core_run(&geo_z80_regs, cycles);
+    run_for = -1;
+    return cycles - run_cut - left;
+}
+
+void geo_z80_watch(unsigned on) {
+    watch = on;
+    if (!ngsys.cdmode)
+        geo_z80_wpage[31] = on ? NULL : zram;
+}
+
+/* the old core's structure <-> z80-core's */
+static void regs_store(void) {
+    const z80_t *r = &geo_z80_regs;
+    z80 *c = &z80ctx;
+    c->pc = r->pc.w; c->sp = r->sp.w; c->ix = r->ix.w; c->iy = r->iy.w; c->mem_ptr = r->wz.w;
+    c->a = r->af.hi; c->f = r->af.lo; c->b = r->bc.hi; c->c = r->bc.lo;
+    c->d = r->de.hi; c->e = r->de.lo; c->h = r->hl.hi; c->l = r->hl.lo;
+    c->a_ = r->af_alt.hi; c->f_ = r->af_alt.lo; c->b_ = r->bc_alt.hi; c->c_ = r->bc_alt.lo;
+    c->d_ = r->de_alt.hi; c->e_ = r->de_alt.lo; c->h_ = r->hl_alt.hi; c->l_ = r->hl_alt.lo;
+    c->i = r->i; c->r = r->r; c->interrupt_mode = r->im;
+    c->iff1 = !!(r->state & Z80_IFF1); c->iff2 = !!(r->state & Z80_IFF2);
+    c->halted = !!(r->state & Z80_HALTED);
+    c->iff_delay = (r->state & Z80_SHIELD) && c->iff1;   /* right after EI */
+    c->irq_data = (uint8_t)irq_line;
+    c->irq_pending = irq_line ? Z80_LINE_ASSERT : 0;
+    c->nmi_pending = r->irq & Z80_IRQ_NMI ? 1 : 0;       /* a pulse */
+    c->q = r->q ? r->af.lo : 0;
+}
+
+static void regs_load(void) {
+    z80_t *r = &geo_z80_regs;
+    const z80 *c = &z80ctx;
+    r->pc.w = c->pc; r->sp.w = c->sp; r->ix.w = c->ix; r->iy.w = c->iy; r->wz.w = c->mem_ptr;
+    r->af.hi = c->a; r->af.lo = c->f; r->bc.hi = c->b; r->bc.lo = c->c;
+    r->de.hi = c->d; r->de.lo = c->e; r->hl.hi = c->h; r->hl.lo = c->l;
+    r->af_alt.hi = c->a_; r->af_alt.lo = c->f_; r->bc_alt.hi = c->b_; r->bc_alt.lo = c->c_;
+    r->de_alt.hi = c->d_; r->de_alt.lo = c->e_; r->hl_alt.hi = c->h_; r->hl_alt.lo = c->l_;
+    r->i = c->i; r->r = c->r; r->im = c->interrupt_mode;
+    r->state = (uint8_t)((c->iff1 || c->iff_delay ? Z80_IFF1 : 0) | (c->iff2 || c->iff_delay ? Z80_IFF2 : 0) |
+                         (c->halted ? Z80_HALTED : 0) | (c->iff_delay ? Z80_SHIELD : 0));
+    irq_line = c->irq_pending ? Z80_IRQ(c->irq_data) : Z80_IRQ_NONE;
+    r->irq = c->nmi_pending ? Z80_IRQ_NMI : irq_line;
+    r->q = c->q != 0;
+}
+#define CPU_RESET() z80_core_reset(&geo_z80_regs)
+#else
+#define CPU_RESET() z80_reset(&z80ctx)
+#define regs_store() ((void)0)
+#define regs_load() ((void)0)
+#endif
+
 // Reset the Z80
 void geo_z80_reset(void) {
     geo_z80_touched = 1;
-    z80_reset(&z80ctx);
+    CPU_RESET();
     geo_ymfm_reset(); // frank-neogeo: logged for the sound (GEO_YM_SPLIT)
     nmi_enabled = 0;
 
     if (ngsys.cdmode)
-        mrom = romdata->m;
+        { mrom = romdata->m; map_pages(); }
     else // Set the M ROM based on system type - AES does not have SM1 ROM
         geo_z80_set_mrom(ngsys.sys == SYSTEM_AES);
 }
@@ -281,7 +421,9 @@ void geo_z80_init(void) {
     zbank[2] = 0xe000;
     zbank[3] = 0xf000;
 
+#ifndef GEO_Z80_CORE
     z80_init(&z80ctx);
+#endif
     z80ctx.read_byte = &geo_z80_mem_rd;
     z80ctx.write_byte = &geo_z80_mem_wr;
     z80ctx.port_in = &geo_z80_port_rd;
@@ -289,6 +431,8 @@ void geo_z80_init(void) {
 
     // Get ROM data pointer
     romdata = geo_romdata_ptr();
+    CPU_RESET();
+    map_pages();
 }
 
 // Run at least N Z80 cycles
@@ -303,12 +447,18 @@ GEO_HOT int geo_z80_run(unsigned cycs) {
 #endif
     if (busreq)
         return 1;
+#ifdef GEO_Z80_CORE
+    irq_update();
+    return (int)cycs - z80_core_run(&geo_z80_regs, (int)cycs);
+#endif
+#ifndef GEO_Z80_CORE
     if (cycs == 1) // frank-neogeo: an instruction (geo.c's catch-up), straight
         return z80_step(&z80ctx);
 #ifdef GEO_Z80HIST
     geo_z80hist[z80ctx.pc]++;
 #endif
     return z80_step_n(&z80ctx, cycs);
+#endif
 }
 
 // Assert or clear BUSREQ
@@ -322,40 +472,59 @@ void geo_z80_nmi(void) {
     geo_z80_touched = 1;
     Z80EVT("nmi code %02x en %d\n", ngsys.sound_code, nmi_enabled);
     if (nmi_enabled)
+#ifdef GEO_Z80_CORE
+        geo_z80_regs.irq = Z80_IRQ_NMI;
+#else
         z80_pulse_nmi(&z80ctx);
+#endif
 }
 
 // Assert the Z80 IRQ line
 void geo_z80_assert_irq(unsigned l) {
     geo_z80_touched = 1;
     Z80EVT("irq on\n");
+#ifdef GEO_Z80_CORE
+    irq_line = Z80_IRQ(l);
+    irq_update();
+#else
     z80_assert_irq(&z80ctx, l & 0xff);
+#endif
 }
 
 // Clear the Z80 IRQ line
 void geo_z80_clear_irq(void) {
     geo_z80_touched = 1;
     Z80EVT("irq off\n");
+#ifdef GEO_Z80_CORE
+    irq_line = Z80_IRQ_NONE;
+    irq_update();
+#else
     z80_clr_irq(&z80ctx);
+#endif
 }
 
 // Assert the Z80 RESET line
 void geo_z80_assert_reset(void) {
     geo_z80_touched = 1;
     // Halt the Z80, and also reset the YM2610
+#ifdef GEO_Z80_CORE
+    geo_z80_regs.state |= Z80_HALTED;
+#else
     z80ctx.halted = 1;
+#endif
     geo_ymfm_reset(); // frank-neogeo: logged for the sound (GEO_YM_SPLIT)
 }
 
 // Clear the Z80 RESET line
 void geo_z80_clear_reset(void) {
     // Reset the Z80, which also clears the halted flag
-    z80_reset(&z80ctx);
+    CPU_RESET();
 }
 
 void geo_z80_set_mrom(unsigned m) {
     Z80EVT("mrom %u\n", m);
     mrom = m ? romdata->m : romdata->sm;
+    map_pages();
 }
 
 void geo_z80_set_cd_mode(void) {
@@ -363,6 +532,7 @@ void geo_z80_set_cd_mode(void) {
     busreq = 1; // CD mode should start with busreq set
     z80ctx.read_byte = &geo_z80_cd_mem_rd;
     z80ctx.write_byte = &geo_z80_cd_mem_wr;
+    map_pages();
 }
 
 // Restore the Z80's state from external data
@@ -406,10 +576,13 @@ void geo_z80_state_load(uint8_t *st, unsigned ver) {
         busreq = geo_serial_pop8(st);
     geo_serial_popblk(zram, st, SIZE_2K);
     for (int i = 0; i < 4; ++i) zbank[i] = geo_serial_pop32(st);
+    regs_load();
+    map_pages();
 }
 
 // Export the Z80's state
 void geo_z80_state_save(uint8_t *st) {
+    regs_store();
     geo_serial_push16(st, z80ctx.pc);
     geo_serial_push16(st, z80ctx.sp);
     geo_serial_push16(st, z80ctx.ix);
@@ -456,21 +629,29 @@ const void* geo_z80_ram_ptr(void) {
 
 /* frank-neogeo: the Z80's state for geo.c's idle-loop skip - all of it from
    PC on, R (the refresh counter, which the loop moves) aside */
+#ifdef GEO_Z80_CORE
+#define SNAP_AT 0
+#define SNAP_OF geo_z80_regs
+#define SNAP_R offsetof(z80_t, r)
+#else
 #define SNAP_AT offsetof(z80, pc)
+#define SNAP_OF z80ctx
+#define SNAP_R offsetof(z80, r)
+#endif
 
 GEO_HOT void geo_z80_snap(geo_z80_snap_t *s) {
-    memcpy(s->b, (const uint8_t*)&z80ctx + SNAP_AT, sizeof s->b);
+    memcpy(s->b, (const uint8_t*)&SNAP_OF + SNAP_AT, sizeof s->b);
 }
 
 GEO_HOT int geo_z80_same(const geo_z80_snap_t *s, unsigned *rdelta) {
     geo_z80_snap_t now;
     geo_z80_snap(&now);
-    const unsigned r = offsetof(z80, r) - SNAP_AT;
+    const unsigned r = SNAP_R - SNAP_AT;
     *rdelta = (unsigned)(now.b[r] - s->b[r]) & 0x7f;
     now.b[r] = s->b[r];
     return !memcmp(now.b, s->b, sizeof now.b);
 }
 
 GEO_HOT void geo_z80_add_r(unsigned n) {
-    z80ctx.r = (z80ctx.r & 0x80) | ((z80ctx.r + n) & 0x7f);
+    SNAP_OF.r = (SNAP_OF.r & 0x80) | ((SNAP_OF.r + n) & 0x7f);
 }
