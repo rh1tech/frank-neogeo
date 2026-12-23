@@ -1,0 +1,61 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "frank-neogeo",
+  "name": "frank-neogeo",
+  "category": "console",
+  "authors": [
+    "Mikhail Matveev"
+  ],
+  "psram": "optional",
+  "audio": [
+    "I2S",
+    "PWM"
+  ],
+  "text": {
+    "en": {
+      "excerpt": "Plays Neo Geo arcade and home games.",
+      "summary": "Plays Neo Geo arcade and home games. Put .neo files in /neogeo and the BIOS in /neogeo/bios/neogeo.zip."
+    },
+    "ru": {
+      "excerpt": "Запускает игры Neo Geo, аркадные и домашние.",
+      "summary": "Запускает игры Neo Geo, аркадные и домашние. Файлы .neo кладут в /neogeo, BIOS — в /neogeo/bios/neogeo.zip."
+    },
+    "uk": {
+      "excerpt": "Запускає ігри Neo Geo, аркадні й домашні.",
+      "summary": "Запускає ігри Neo Geo, аркадні й домашні. Файли .neo кладуть у /neogeo, BIOS — у /neogeo/bios/neogeo.zip."
+    },
+    "be": {
+      "excerpt": "Запускае гульні Neo Geo, аркадныя і хатнія.",
+      "summary": "Запускае гульні Neo Geo, аркадныя і хатнія. Файлы .neo кладуць у /neogeo, BIOS — у /neogeo/bios/neogeo.zip."
+    },
+    "de": {
+      "excerpt": "Spielt Neo-Geo-Spiele, aus der Spielhalle wie für zu Hause. .neo-Dateien kommen nach /neogeo, das BIOS nach /neogeo/bios/neogeo.zip.",
+      "summary": "Spielt Neo-Geo-Spiele, aus der Spielhalle wie für zu Hause. .neo-Dateien kommen nach /neogeo, das BIOS nach /neogeo/bios/neogeo.zip."
+    }
+  },
+  "screenshots": [
+    "screens/mslug.png",
+    "screens/browser.png",
+    "screens/ingame.png",
+    "screens/settings.png"
+  ],
+  "entries": [
+    {
+      "id": "neogeo",
+      "title": "Neo Geo",
+      "description": "The arcade and home console of SNK. Games in the .neo format and the BIOS (bios/neogeo.zip) go in /neogeo.",
+      "controls": "USB or PS/2 keyboard, gamepads. Select+Start: settings.",
+      "cover": "cover.png",
+      "coverCredit": {
+        "source": "`frank-neogeo/screenshots/mslug.png`",
+        "author": "Mikhail Matveev",
+        "licence": "the picture in it: the game's or system's owners, used for identification",
+        "notes": "the firmware's own screen; screenshot mode"
+      },
+      "launcher": {
+        "since": "1.01"
+      }
+    }
+  ]
+}
