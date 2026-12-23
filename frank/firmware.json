@@ -15,23 +15,58 @@
   "text": {
     "en": {
       "excerpt": "Plays Neo Geo arcade and home games.",
-      "summary": "Plays Neo Geo arcade and home games. Put .neo files in /neogeo and the BIOS in /neogeo/bios/neogeo.zip."
+      "summary": "Plays Neo Geo arcade and home games. Put .neo files in /neogeo and the BIOS in /neogeo/bios/neogeo.zip.",
+      "history": "SNK put the same hardware into arcade machines and a home console in 1990. At home you got the real arcade game, but the console and its huge cartridges cost several times more than a Super Nintendo. New games kept coming until 2004.",
+      "highlights": [
+        "Small games run at full speed; the biggest, like Metal Slug X, drop frames.",
+        "A big game is copied into the board the first time, which takes a few minutes.",
+        "Four save slots with a picture for each game.",
+        "USB or PS/2 keyboard; NES, SNES and USB gamepads."
+      ]
     },
     "ru": {
       "excerpt": "Запускает игры Neo Geo, аркадные и домашние.",
-      "summary": "Запускает игры Neo Geo, аркадные и домашние. Файлы .neo кладут в /neogeo, BIOS — в /neogeo/bios/neogeo.zip."
+      "summary": "Запускает игры Neo Geo, аркадные и домашние. Файлы .neo кладут в /neogeo, BIOS — в /neogeo/bios/neogeo.zip.",
+      "history": "В 1990 году SNK поставила одно и то же железо в игровые автоматы и в домашнюю приставку. Дома была настоящая аркада, но приставка и её огромные картриджи стоили в разы дороже Super Nintendo. Новые игры выходили до 2004 года.",
+      "highlights": [
+        "Небольшие игры идут на полной скорости; самые большие, вроде Metal Slug X, пропускают кадры.",
+        "Большая игра в первый раз копируется в память платы, это несколько минут.",
+        "Четыре слота сохранений с картинкой на игру.",
+        "Клавиатура USB или PS/2; геймпады NES, SNES и USB."
+      ]
     },
     "uk": {
       "excerpt": "Запускає ігри Neo Geo, аркадні й домашні.",
-      "summary": "Запускає ігри Neo Geo, аркадні й домашні. Файли .neo кладуть у /neogeo, BIOS — у /neogeo/bios/neogeo.zip."
+      "summary": "Запускає ігри Neo Geo, аркадні й домашні. Файли .neo кладуть у /neogeo, BIOS — у /neogeo/bios/neogeo.zip.",
+      "history": "1990 року SNK поставила те саме залізо в ігрові автомати й у домашню приставку. Удома була справжня аркада, але приставка та її величезні картриджі коштували в рази дорожче за Super Nintendo. Нові ігри виходили до 2004 року.",
+      "highlights": [
+        "Невеликі ігри йдуть на повній швидкості; найбільші, як-от Metal Slug X, пропускають кадри.",
+        "Велика гра вперше копіюється в пам’ять плати, це кілька хвилин.",
+        "Чотири слоти збережень із картинкою на гру.",
+        "Клавіатура USB або PS/2; геймпади NES, SNES і USB."
+      ]
     },
     "be": {
       "excerpt": "Запускае гульні Neo Geo, аркадныя і хатнія.",
-      "summary": "Запускае гульні Neo Geo, аркадныя і хатнія. Файлы .neo кладуць у /neogeo, BIOS — у /neogeo/bios/neogeo.zip."
+      "summary": "Запускае гульні Neo Geo, аркадныя і хатнія. Файлы .neo кладуць у /neogeo, BIOS — у /neogeo/bios/neogeo.zip.",
+      "history": "У 1990 годзе SNK паставіла адно і тое ж жалеза ў гульнявыя аўтаматы і ў хатнюю прыстаўку. Дома была сапраўдная аркада, але прыстаўка і яе вялізныя картрыджы каштавалі ў разы даражэй за Super Nintendo. Новыя гульні выходзілі да 2004 года.",
+      "highlights": [
+        "Невялікія гульні ідуць на поўнай хуткасці; самыя вялікія, накшталт Metal Slug X, прапускаюць кадры.",
+        "Вялікая гульня першы раз капіруецца ў памяць платы, гэта некалькі хвілін.",
+        "Чатыры слоты захаванняў з карцінкай на гульню.",
+        "Клавіятура USB або PS/2; геймпады NES, SNES і USB."
+      ]
     },
     "de": {
       "excerpt": "Spielt Neo-Geo-Spiele, aus der Spielhalle wie für zu Hause. .neo-Dateien kommen nach /neogeo, das BIOS nach /neogeo/bios/neogeo.zip.",
-      "summary": "Spielt Neo-Geo-Spiele, aus der Spielhalle wie für zu Hause. .neo-Dateien kommen nach /neogeo, das BIOS nach /neogeo/bios/neogeo.zip."
+      "summary": "Spielt Neo-Geo-Spiele, aus der Spielhalle wie für zu Hause. .neo-Dateien kommen nach /neogeo, das BIOS nach /neogeo/bios/neogeo.zip.",
+      "history": "SNK steckte 1990 dieselbe Technik in Spielautomaten und in eine Heimkonsole. Zu Hause lief das echte Arcade-Spiel, aber Konsole und riesige Module kosteten ein Vielfaches eines Super Nintendo. Neue Spiele erschienen bis 2004.",
+      "highlights": [
+        "Kleinere Spiele laufen mit vollem Tempo; die größten wie Metal Slug X lassen Bilder aus.",
+        "Ein großes Spiel wird beim ersten Mal auf die Platine kopiert, das dauert ein paar Minuten.",
+        "Vier Speicherplätze mit Bild pro Spiel.",
+        "Tastatur über USB oder PS/2; NES-, SNES- und USB-Gamepads."
+      ]
     }
   },
   "screenshots": [
