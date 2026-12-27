@@ -15,9 +15,10 @@ SD card. The boards (frank-sdk board files, 504 MHz):
 |---|---|---|---|---|---|
 | FRANK M2 (Murmulator 2.0) | `m2_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TDA1387 I2S DAC, PWM | native port | yes |
 | FRANK M2, PIO HDMI | `m2_frank-neogeo-pio_A_BB.uf2` | HDMI (PIO) | the same | native port | yes |
-| Waveshare RP2350-PiZero | not released yet (`./build.sh Z0`) | HDMI (PIO) | HDMI, a PCM5102A I2S module, or a PCM5122 HAT | both ports (native and PIO-USB) | yes (its console build, PIO-USB as the host) |
+| FRANK PGA rev B | `pb_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, I2S DAC | native port | built, not run |
+| Waveshare RP2350-PiZero | `z0_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, a PCM5102A I2S module, or a PCM5122 HAT | both ports (native and PIO-USB) | yes |
 | Murmulator 1 pinout, Pico 2 | `m1_frank-neogeo_A_BB.uf2` | HDMI (PIO) | HDMI, TDA1387 I2S DAC, PWM | native port | built, not run |
-| Olimex PICO-PC, Pico 2 | `pc_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, PWM | native port | built, not run |
+| Olimex PICO-PC, Pico 2 | `op_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, PWM | native port | built, not run |
 | FRANK Nano | `fn_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI | PIO-USB | built, not run |
 | FRANK Z0 | `fz_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec, or a PCM5122 HAT | PIO-USB | built, not run |
 | FRANK Next rev A (the master) | `na_frank-neogeo_A_BB.uf2` | HDMI (HSTX) | HDMI, TLV320 codec | native port (its hub) | built, not run |
@@ -159,7 +160,7 @@ toolchain 14, CMake, Ninja and Python 3.
 ./build.sh M2 -pio       # PIO HDMI on the M2's pins
 ./build.sh Z0            # the PiZero: both USB ports hosts, no console
 ./build.sh Z0 -usb       # the PiZero's console build: the console on the native port
-./build.sh FN            # any board: M2 Z0 M1 PC FN FZ NA NB OL AF DV
+./build.sh FN            # any board: M2 PB Z0 M1 OP FN FZ NA NB OL AF DV
 ./release.sh [A.BB]      # the release UF2s in release/
 ```
 

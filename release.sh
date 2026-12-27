@@ -19,8 +19,10 @@ rel() {   # BOARD DIR NAME [build options]
 }
 rel M2 build-m2-uart frank-neogeo -uart
 rel M2 build-m2-pio-uart frank-neogeo-pio -uart -pio
-# (not Z0 yet; never TW: deprecated)
+# the PiZero: both USB ports are hosts, no console
+rel Z0 build-z0 frank-neogeo
+# (never TW: deprecated)
 # the native port a host, the console on the UART
-for b in M1 PC NA NB OL DV; do rel $b build-$(echo $b | tr A-Z a-z)-uart frank-neogeo -uart; done
+for b in PB M1 OP NA NB OL DV; do rel $b build-$(echo $b | tr A-Z a-z)-uart frank-neogeo -uart; done
 # the native port the console (a device), PIO-USB the host
 for b in FN FZ AF; do rel $b build-$(echo $b | tr A-Z a-z) frank-neogeo; done
